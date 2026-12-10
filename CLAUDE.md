@@ -8,6 +8,7 @@ app, and the host program they connect to. Working proof of concept.
 | Path | What it is |
 | --- | --- |
 | `host/` | The program on the computer being controlled. Go. On macOS with Objective-C for displays, input and the interface (`ui_darwin.m`: menu bar icon and panel, setup window, session frame). On Linux with Hyprland: `*_linux.go`, no interface. `platform_*.go` hold the paths, capture commands and keep-awake that differ. `state.go` holds who is connected and the settings. |
+| `host-rs/` | The host in Rust, replacing `host/` one system at a time. Windows only so far: `src/platform/win/` holds displays, input (SendInput), sound (WASAPI loopback) and video (ffmpeg). The protocol code in `src/main.rs` and `src/state.rs` is shared. |
 | `host/capture/` | `unafk-capture`, the helper the host starts per session: ScreenCaptureKit capture, VideoToolbox H.264, system audio. |
 | `app/` | The headset app (Meta Quest). Kotlin. 2D windows (`StreamActivity`) and an immersive workspace on Meta Spatial SDK (`WorkspaceActivity`). |
 | `android/` | The phone app. Kotlin, plain Android views. For a phone with a monitor, keyboard and mouse attached. |
@@ -30,6 +31,7 @@ scripts/publish-app.sh                       # offers both APKs through the host
 - A library module cannot embed a local AAR: `:shared` uses `compileOnly` for `tsbridge.aar`, each app uses `implementation`.
 - Bump `versionCode`/`versionName` in the app's `build.gradle.kts` with each build that goes to a device; the version is shown on the device list.
 - Linux host: `scripts/install-host-linux.sh` builds `~/.local/bin/unafk-host` and runs it as the systemd user service `unafk-host` (logs: `journalctl --user -u unafk-host`). It needs `gpu-screen-recorder` (video; KMS, so physical monitors only), `wf-recorder` (virtual screens, optional), `parec` (sound), `wtype` (text) and write access to `/dev/uinput`. Published APKs go in `~/.local/share/unafk/`, settings in `~/.config/unafk/host.json`.
+- Windows host: `scripts/install-host-windows.ps1` (run from the user's own desktop) builds `host-rs/` with cargo, installs `%LOCALAPPDATA%\unafk\unafk-host.exe`, and starts it at sign-in and now through the scheduled task `unafk host`, which always runs on the user's desktop even when the script runs from SSH. Video needs `ffmpeg` (`winget install Gyan.FFmpeg`). Log, settings and published APKs are in `%LOCALAPPDATA%\unafk\`. `UNAFK_PORT` runs a second host beside an installed one for testing.
 - There are no automated tests. App logs: `adb logcat -s unafk`.
 
 ## Host protocol (TCP 47800, tailnet only)
@@ -50,6 +52,8 @@ Older hosts ignore fields they do not know. Clients must check what came back (`
 
 - Linux display ids are Hyprland monitor ids plus one, since 0 means the main display. Hyprland has no primary display: "main" is the output at 0,0 unless a viewer picked another. Hyprland 0.55+ is configured in Lua and only takes `hl.dsp.…` dispatchers; `dispatch()` in `displays_linux.go` detects which form works. `hl.dsp.dpms({})` toggles (turns screens off): always pass `action = "on"`.
 
+- Windows display ids are the number in the device name (`\\.\DISPLAY2` is 2), as in Settings > Display > Identify. Positions are physical pixels: the host is per-monitor DPI aware so that monitor rectangles, `SetCursorPos` and Desktop Duplication agree.
+- A Windows host started from a service or a remote shell runs in session 0, which has no desktop: it reports `screen:false`, `control:false` and sends the test pattern. It must run in the signed-in user's session.
 - The host's bundle id (`dev.questremote.host`) and signing identity keep their old names: the Mac's Screen Recording and Accessibility approvals are tied to them.
 - The host runs AppKit on the main thread (`runUI`); the server runs in goroutines. The interface polls `goState` once a second and never holds Go state.
 - The session frame and tag are windows titled `unafk session sign`; `unafk-capture` leaves windows with that title out of the picture. Rename one and the other must follow.

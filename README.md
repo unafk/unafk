@@ -79,6 +79,7 @@ Not affiliated with Meta or Tailscale.
 | Path | What it is |
 | --- | --- |
 | `host/` | The program on the computer being controlled (macOS). Go, with Objective-C for displays, input and the menu bar interface. |
+| `host-rs/` | The host in Rust, for Windows so far. |
 | `host/capture/` | `unafk-capture`, the helper the host starts per session: ScreenCaptureKit capture, VideoToolbox encoding, system audio. |
 | `android/` | The phone app. Kotlin, plain Android views. |
 | `app/` | The Meta Quest headset app. Kotlin: 2D windows that Horizon OS places, and an immersive workspace built on Meta Spatial SDK. |
@@ -194,7 +195,8 @@ Older hosts ignore fields they do not know, and clients check what came back.
 
 - The download is the macOS host, for Apple silicon. The Linux host is for
   Hyprland only and is built from source (`scripts/install-host-linux.sh`).
-  There is no Windows host.
+  The Windows host is new and built from source
+  (`scripts/install-host-windows.ps1`); it has no virtual screens yet.
 - The macOS download is not signed with an Apple Developer ID, so macOS asks
   you to allow it by hand the first time.
 - There are no automated tests.
