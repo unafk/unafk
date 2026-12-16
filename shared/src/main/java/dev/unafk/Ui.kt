@@ -223,6 +223,23 @@ object Ui {
             trail.removeAllViews()
             trail.addView(icon(context, R.drawable.ic_chevron_right, MUTED, 18f))
         }
+
+        /** A small outlined button before whatever is at the right end, such as Terminal. */
+        fun button(word: String, onClick: () -> Unit) {
+            val old = (0 until trail.childCount).map { trail.getChildAt(it) }
+            trail.removeAllViews()
+            trail.addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(label(context, word, 12f, TEXT, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(context, 10), 0, dp(context, 10), 0)
+                    background = pressable(context, 0, SURFACE2, EDGE)
+                    isClickable = true
+                    setOnClickListener { onClick() }
+                }, LayoutParams(WRAP, dp(context, 32)))
+                for (v in old) addView(v, LayoutParams(WRAP, WRAP).apply { marginStart = dp(context, 12) })
+            })
+        }
     }
 
     /** An on/off switch: a small box with a square knob. */

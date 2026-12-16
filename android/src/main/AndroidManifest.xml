@@ -27,6 +27,13 @@
             android:exported="false"
             android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode" />
+        <!-- The terminal (shared/TerminalActivity.kt): not recreated on a change, which would drop the connection. -->
+        <activity
+            android:name="dev.unafk.TerminalActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode" />
         <receiver android:name="dev.unafk.Updater$UpdateReceiver" android:exported="false" />
     </application>
 </manifest>

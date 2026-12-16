@@ -38,8 +38,10 @@ import kotlin.concurrent.thread
  * blob. Each app says what choosing a computer does.
  *
  * A tailnet also holds phones and other devices that cannot be opened. Each
- * online device is asked once in a while whether unafk host answers on it;
- * those that do are listed as ready, the rest are folded away below.
+ * online device is asked once in a while whether unafk host answers on it,
+ * and whether SSH does (port 22, or Tailscale SSH as the status says). Those
+ * with the host open their screen; those with only SSH open a terminal; the
+ * rest are folded away below.
  */
 abstract class DevicesActivity : Activity() {
     /** Used for this device's Tailscale name when the system has none. */
@@ -66,14 +68,31 @@ abstract class DevicesActivity : Activity() {
         setOnClickListener { checkForUpdate(install = true, quiet = false) }
     }
 
-    /** One device of the tailnet. [host] is whether unafk host answered on it; null while that is not known. */
-    class Computer(val name: String, val ip: String, val os: String, val online: Boolean, val path: String, val screens: Int, val host: Boolean?)
+    /**
+     * One device of the tailnet. [host] is whether unafk host answered on it,
+     * [ssh] whether it takes SSH (Tailscale SSH is on, or port 22 answered);
+     * each is null while not known. [terminalOnly]: it has no host (and never
+     * had one) but takes SSH, so it opens as a terminal.
+     */
+    class Computer(
+        val name: String, val ip: String, val os: String, val online: Boolean, val path: String, val screens: Int, val host: Boolean?,
+        val ssh: Boolean? = null, val terminalOnly: Boolean = false,
+    )
 
     /** What is known about the device at [ip], as of the last look. */
     protected fun computer(ip: String): Computer? = computers[ip]
 
     /** The user picked a computer. [online] lists every computer that can be opened as name to address. */
     protected abstract fun openDevice(name: String, ip: String, online: List<Pair<String, String>>)
+
+    /** The user asked for a terminal on a computer. */
+    protected open fun openTerminal(name: String, ip: String) {
+        startActivity(
+            Intent(this, TerminalActivity::class.java)
+                .putExtra(TerminalActivity.EXTRA_NAME, name)
+                .putExtra(TerminalActivity.EXTRA_IP, ip)
+        )
+    }
 
     private val ui = Handler(Looper.getMainLooper())
     @Volatile private var running = false
@@ -109,6 +128,7 @@ abstract class DevicesActivity : Activity() {
 
     private class Probe {
         @Volatile var host: Boolean? = null
+        @Volatile var ssh: Boolean? = null
         @Volatile var screens = 0
         @Volatile var at = 0L
         @Volatile var busy = false
@@ -122,10 +142,14 @@ abstract class DevicesActivity : Activity() {
     /** Addresses where the host has answered before; they stay in the list while offline or slow to answer. */
     private fun knownHosts(): Set<String> = prefs().getStringSet("hosts", emptySet()) ?: emptySet()
 
-    private fun probeIfDue(ip: String) {
+    /** Addresses where SSH has answered before; terminal-only computers stay in the list while offline. */
+    private fun knownSsh(): Set<String> = prefs().getStringSet("ssh", emptySet()) ?: emptySet()
+
+    /** [tailscaleSsh]: the status says Tailscale SSH is on there, so port 22 need not be asked. */
+    private fun probeIfDue(ip: String, tailscaleSsh: Boolean) {
         val p = probes.getOrPut(ip) { Probe() }
         val age = System.currentTimeMillis() - p.at
-        if (p.busy || age < (if (p.host == true) 120_000 else 30_000)) return
+        if (p.busy || age < (if (p.host == true || p.ssh == true) 120_000 else 30_000)) return
         p.busy = true
         thread(name = "probe-$ip") {
             var host = false
@@ -147,12 +171,15 @@ abstract class DevicesActivity : Activity() {
             } finally {
                 if (tunnel != 0L) runCatching { Tsbridge.closeTunnel(tunnel) }
             }
-            val changed = p.host != host || p.screens != screens
+            val ssh = tailscaleSsh || runCatching { Tsbridge.probe(ip, SSH_PORT, 3000) }.getOrDefault(false)
+            val changed = p.host != host || p.screens != screens || p.ssh != ssh
             p.host = host
+            p.ssh = ssh
             p.screens = screens
             p.at = System.currentTimeMillis()
             p.busy = false
             if (host && ip !in knownHosts()) prefs().edit().putStringSet("hosts", knownHosts() + ip).apply()
+            if (ssh && ip !in knownSsh()) prefs().edit().putStringSet("ssh", knownSsh() + ip).apply()
             if (changed) {
                 probeVersion++
                 ui.post { lastStatus?.let { if (running) render(it) } }
@@ -382,7 +409,7 @@ abstract class DevicesActivity : Activity() {
     private fun renderDevices(s: JSONObject) {
         val devices = s.optJSONArray("devices") ?: return
         val all = (0 until devices.length()).map { devices.getJSONObject(it) }
-        for (d in all) if (d.optBoolean("online")) probeIfDue(d.optString("ip"))
+        for (d in all) if (d.optBoolean("online")) probeIfDue(d.optString("ip"), d.optBoolean("ssh"))
         // Rebuilding the rows on every poll would swallow a click that is in
         // progress (the row under the pointer is replaced between press and
         // release), so only rebuild when something actually changed.
@@ -391,22 +418,28 @@ abstract class DevicesActivity : Activity() {
         shownDevices = key
 
         val known = knownHosts()
+        val knownSsh = knownSsh()
         val openable = mutableListOf<Computer>()
         val rest = mutableListOf<Computer>()
         computers.clear()
         for (d in all) {
             val ip = d.optString("ip")
             val probe = probes[ip]
-            val c = Computer(d.optString("name"), ip, d.optString("os"), d.optBoolean("online"), d.optString("path"), probe?.screens ?: 0, probe?.host)
+            val ssh = if (d.optBoolean("ssh")) true else probe?.ssh
+            // A computer that had the host before stays a host computer while the host is stopped.
+            val terminalOnly = ssh == true && ip !in known && (probe?.host == false || !d.optBoolean("online"))
+            val c = Computer(d.optString("name"), ip, d.optString("os"), d.optBoolean("online"), d.optString("path"), probe?.screens ?: 0, probe?.host, ssh, terminalOnly)
             computers[ip] = c
             val desktop = c.os.lowercase(Locale.ROOT) in setOf("macos", "linux", "windows")
             when {
                 c.online && (c.host == true || ip in known || (c.host == null && desktop)) -> openable.add(c)
-                !c.online && ip in known -> openable.add(c)
+                c.online && c.terminalOnly -> openable.add(c)
+                !c.online && (ip in known || ip in knownSsh || d.optBoolean("ssh")) -> openable.add(c)
                 else -> rest.add(c)
             }
         }
-        val online = openable.filter { it.online }.map { it.name to it.ip }
+        // The computers whose screen can be opened; terminal-only ones are not among them.
+        val online = openable.filter { it.online && !it.terminalOnly }.map { it.name to it.ip }
         onlineDevices = online
 
         ready.removeAllViews()
@@ -416,23 +449,30 @@ abstract class DevicesActivity : Activity() {
             if (i > 0) ready.addView(Ui.divider(this))
             ready.addView(Ui.DeviceRow(this).apply {
                 val os = c.os.ifEmpty { "computer" }
+                val icon = Ui.deviceIcon(c.name, c.os)
+                // What it has; the network path is added only when it is relayed (slower).
+                val what = if (c.terminalOnly) "terminal only" else "host installed"
                 when {
-                    !c.online -> { set(Ui.deviceIcon(c.name, c.os), c.name, os, dim = true); tag("OFFLINE", Ui.FAINT) }
-                    c.host == null && c.ip !in known -> set(Ui.deviceIcon(c.name, c.os), c.name, "$os · checking…")
-                    c.path == "relay" -> set(Ui.deviceIcon(c.name, c.os), c.name, "$os · relayed", Ui.WARN)
-                    c.path == "direct" -> set(Ui.deviceIcon(c.name, c.os), c.name, "$os · direct")
-                    else -> set(Ui.deviceIcon(c.name, c.os), c.name, os)
+                    !c.online -> { set(icon, c.name, os, dim = true); tag("OFFLINE", Ui.FAINT) }
+                    c.host == null && c.ip !in known -> set(icon, c.name, "$os · checking…")
+                    c.path == "relay" -> set(icon, c.name, "$os · $what · relayed", Ui.WARN)
+                    else -> set(icon, c.name, "$os · $what")
                 }
                 if (c.online) {
                     chevron()
                     background = Ui.pressable(context, 0, Ui.SURFACE2, radius = 0f)
                     isClickable = true
-                    setOnClickListener { openDevice(c.name, c.ip, online) }
+                    if (c.terminalOnly) {
+                        setOnClickListener { openTerminal(c.name, c.ip) }
+                    } else {
+                        setOnClickListener { openDevice(c.name, c.ip, online) }
+                        if (c.ssh == true) button("Terminal") { openTerminal(c.name, c.ip) }
+                    }
                 }
             }, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
         }
         if (openable.isEmpty() && startNotice == null && status.shown == null) {
-            status.show(Ui.Notice(Ui.Tone.INFO, R.drawable.ic_inbox, "No computers yet", "Install the host on a Mac and it shows up here."))
+            status.show(Ui.Notice(Ui.Tone.INFO, R.drawable.ic_inbox, "No computers yet", "Computers with the host or SSH show up here."))
         } else if (openable.isNotEmpty() && status.shown?.title == "No computers yet") {
             status.show(null)
         }
@@ -446,7 +486,7 @@ abstract class DevicesActivity : Activity() {
                 addView(LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
                     addView(Ui.text(context, if (rest.size == 1) "1 other device" else "${rest.size} other devices", 14f, Ui.MUTED, 500))
-                    addView(Ui.label(context, "No host installed", 12f, Ui.FAINT), LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { topMargin = dp(2) })
+                    addView(Ui.label(context, "No host or SSH", 12f, Ui.FAINT), LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { topMargin = dp(2) })
                 }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { marginStart = dp(12) })
                 addView(Ui.icon(context, if (othersOpen) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down, Ui.FAINT, 18f))
             })
@@ -631,6 +671,7 @@ abstract class DevicesActivity : Activity() {
     private companion object {
         const val TAG = "unafk"
         const val HOST_PORT = 47800L
+        const val SSH_PORT = 22L
         const val QR_INK = 0xFF0A0B0D.toInt()
         const val QR_PAPER = 0xFFE9EAEC.toInt()
     }
