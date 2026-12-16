@@ -1,0 +1,15 @@
+unafk terminal module
+
+The Java sources under src/main/java/com/termux/ and the resources under
+src/main/res/ come from Termux (https://github.com/termux/termux-app), the
+terminal-emulator and terminal-view libraries, which are licensed under the
+Apache License, Version 2.0 (see LICENSE). They were changed for unafk; the
+changes are listed in UPSTREAM.md.
+
+Termux's terminal libraries are in turn based on Terminal Emulator for Android
+by Jack Palevich and contributors
+(https://github.com/jackpal/Android-Terminal-Emulator), also licensed under the
+Apache License, Version 2.0.
+
+Copyright the Termux developers.
+Copyright the Android Terminal Emulator developers.
