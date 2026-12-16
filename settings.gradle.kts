@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "unafk"
-include(":app", ":shared", ":android")
+include(":app", ":shared", ":android", ":terminal")
