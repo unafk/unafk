@@ -114,8 +114,9 @@ struct ComputerList: View {
                         }
                     }
                     ForEach(main) { c in
-                        Button { m.select(c.address) } label: { ComputerRow(c: c, selected: m.selected == c.address) }
-                            .buttonStyle(.plain)
+                        ComputerRow(c: c, selected: m.selected == c.address,
+                                    terminal: c.answers == true && c.ssh == true ? { SSH.open(c) } : nil)
+                            .onTapGesture { m.select(c.address) }
                     }
                     if !others.isEmpty {
                         Button { showOthers.toggle() } label: { OthersRow(count: others.count, open: showOthers) }
@@ -169,6 +170,8 @@ func symbol(for os: String) -> String {
 struct ComputerRow: View {
     let c: Computer
     let selected: Bool
+    /// Opens a terminal there, on rows that offer one beside the screen.
+    var terminal: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 14) {
@@ -176,9 +179,19 @@ struct ComputerRow: View {
                 .foregroundColor(selected ? Ink.accent : Ink.text).frame(width: 24)
             VStack(alignment: .leading, spacing: 4) {
                 Text(c.name).font(.system(size: 15, weight: .medium)).foregroundColor(Ink.text)
-                Fact(c.detail, color: c.direct == false && c.online ? Ink.warn : Ink.muted)
+                Fact(terminal == nil ? c.detail : c.brief, color: c.direct == false && c.online ? Ink.warn : Ink.muted)
+                    .lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer()
+            if let terminal {
+                Button(action: terminal) {
+                    Image(systemName: "terminal").font(.system(size: 12, weight: .semibold)).foregroundColor(Ink.text)
+                        .padding(.horizontal, 9).padding(.vertical, 7)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Open a terminal on \(c.name)")
+            }
             if c.openable { Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundColor(Ink.faint) }
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
@@ -198,7 +211,7 @@ struct OthersRow: View {
             Image(systemName: "iphone").font(.system(size: 16)).foregroundColor(Ink.muted).frame(width: 24)
             VStack(alignment: .leading, spacing: 4) {
                 Text(count == 1 ? "1 other device" : "\(count) other devices").font(.system(size: 14)).foregroundColor(Ink.muted)
-                Fact("Offline, or no host installed", color: Ink.faint)
+                Fact("Offline, or no host and no terminal", color: Ink.faint)
             }
             Spacer()
             Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 11, weight: .semibold)).foregroundColor(Ink.faint)
@@ -269,6 +282,10 @@ struct ComputerDetail: View {
                     Text(c.name).font(.system(size: 30, weight: .semibold)).foregroundColor(Ink.text)
                     Fact(c.detail)
                 }
+                if c.terminalOnly {
+                    Text("unafk host is not installed on this computer, so its screen cannot be shown. It answers SSH, so you can open a terminal.")
+                        .font(.system(size: 13)).foregroundColor(Ink.muted).fixedSize(horizontal: false, vertical: true)
+                } else {
                 HStack(spacing: 12) {
                     Choice(label: "Screen", value: m.optionDisplayName) {
                         [("Main screen", m.optionDisplay == 0, { m.optionDisplay = 0 })]
@@ -281,12 +298,21 @@ struct ComputerDetail: View {
                         [("On", m.sound, { m.sound = true }), ("Off", !m.sound, { m.sound = false })]
                     }
                 }
+                }
                 Spacer(minLength: 0)
                 HStack(spacing: 12) {
-                    Button { m.connect(c.address, display: m.optionDisplay) } label: {
-                        HStack(spacing: 10) { Text("Connect"); Text("↵").font(.system(size: 12, design: .monospaced)) }
+                    if c.terminalOnly {
+                        Button { SSH.open(c) } label: {
+                            HStack(spacing: 10) { Text("Open terminal"); Text("↵").font(.system(size: 12, design: .monospaced)) }
+                        }
+                        .buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+                    } else {
+                        Button { m.connect(c.address, display: m.optionDisplay) } label: {
+                            HStack(spacing: 10) { Text("Connect"); Text("↵").font(.system(size: 12, design: .monospaced)) }
+                        }
+                        .buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+                        if c.ssh == true { Button("Terminal") { SSH.open(c) }.buttonStyle(Outline()) }
                     }
-                    .buttonStyle(Primary()).keyboardShortcut(.defaultAction)
                     Spacer()
                     if c.answers == nil { Fact("Checking for the host…") }
                 }

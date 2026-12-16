@@ -11,8 +11,12 @@ let package = Package(
         .library(name: "UnafkKit", targets: ["UnafkKit"]),
         .executable(name: "unafk-mac", targets: ["unafk-mac"]),
     ],
+    dependencies: [
+        // The terminal view for SSH sessions (MIT).
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm", from: "1.2.0"),
+    ],
     targets: [
         .target(name: "UnafkKit"),
-        .executableTarget(name: "unafk-mac", dependencies: ["UnafkKit"]),
+        .executableTarget(name: "unafk-mac", dependencies: ["UnafkKit", .product(name: "SwiftTerm", package: "SwiftTerm")]),
     ]
 )

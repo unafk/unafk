@@ -56,7 +56,7 @@ enum Bench {
         let (list, problem) = Tailnet.devices()
         if let problem { FileHandle.standardError.write((problem + "\n").data(using: .utf8)!) }
         func line(_ c: Computer) {
-            var d: [String: Any] = ["name": c.name, "address": c.address, "os": c.os, "online": c.online, "host": c.answers ?? false]
+            var d: [String: Any] = ["name": c.name, "address": c.address, "os": c.os, "online": c.online, "host": c.answers ?? false, "ssh": c.ssh ?? false]
             if let direct = c.direct { d["direct"] = direct }
             if let ms = c.ms { d["connect_ms"] = ms }
             print(jsonLine(d))

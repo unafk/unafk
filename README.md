@@ -109,6 +109,11 @@ Code or Codex, see and use the computer you have on screen, to help you with
 it. It is off until you turn it on under **Assistants** in the app, and you
 choose whether an assistant may only look or also use the mouse and keyboard.
 
+The list also shows computers that have no host but answer SSH, marked
+"terminal only". For those, and for any computer with a host that answers SSH,
+the Mac client opens a terminal. It runs the Mac's own `ssh`, so your keys and
+Tailscale SSH work as usual.
+
 **Apps.** The phone and Meta Quest headset APKs are on the same release page.
 
 ### Updates

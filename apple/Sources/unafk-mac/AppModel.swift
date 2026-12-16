@@ -105,6 +105,7 @@ final class AppModel: ObservableObject {
                     var c = c
                     c.answers = old.answers
                     c.ms = old.ms
+                    if c.ssh == nil { c.ssh = old.ssh }
                     return c
                 }
             }

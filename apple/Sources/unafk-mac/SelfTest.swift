@@ -61,6 +61,20 @@ enum SelfTest {
         check("json: order and escapes", line == expect)
         check("json: whole doubles", jsonLine(60.0) == "60" && jsonLine(Double.nan) == "null")
 
+        var pc = Computer(name: "a", address: "192.0.2.1", os: "linux")
+        check("computer: checking", pc.openable && pc.detail == "LINUX · CHECKING…")
+        pc.answers = false
+        pc.ssh = true
+        check("computer: terminal only", pc.openable && pc.terminalOnly && pc.detail == "LINUX · TERMINAL ONLY")
+        pc.ssh = false
+        check("computer: neither", !pc.openable && pc.detail == "LINUX · NO HOST")
+        pc.answers = true
+        pc.ms = 12
+        check("computer: host", pc.openable && !pc.terminalOnly && pc.detail == "LINUX · HOST INSTALLED · 12 MS")
+        check("ssh: target", pc.sshTarget == "192.0.2.1")
+        check("ssh: user names", SSH.valid("kim") && SSH.valid("a.b-c_d") && !SSH.valid("") && !SSH.valid("-oProxyCommand=x")
+              && !SSH.valid("a b") && !SSH.valid("a@b") && !SSH.valid(String(repeating: "a", count: 65)))
+
         print(failures == 0 ? "all passed" : "\(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }

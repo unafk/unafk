@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import UnafkKit
 
 /// A computer on the tailnet that may run the host.
@@ -14,20 +15,35 @@ struct Computer: Identifiable, Equatable {
     var ms: Double?
     /// Whether the host answers there; nil while that is being checked.
     var answers: Bool?
+    /// Its Tailscale name, which SSH is given when there is one.
+    var dns = ""
+    /// Whether SSH answers there; nil while that is being checked.
+    var ssh: Bool?
 
     var isComputer: Bool { ["macos", "linux", "windows"].contains(os.lowercased()) }
-    /// Worth offering to open: an online computer that runs the host, or may.
-    var openable: Bool { online && isComputer && answers != false }
+    /// Worth offering to open: an online computer that runs the host or
+    /// answers SSH, or may.
+    var openable: Bool { online && isComputer && !(answers == false && ssh == false) }
+    /// No host there, but a terminal can be opened.
+    var terminalOnly: Bool { answers == false && ssh == true }
+    var sshTarget: String { dns.isEmpty ? address : dns }
 
-    var detail: String {
+    var detail: String { facts(time: true) }
+    /// The same without the connection time, for a row that also has a button.
+    var brief: String { facts(time: false) }
+
+    private func facts(time: Bool) -> String {
         var parts = [os.isEmpty ? "DEVICE" : os.uppercased()]
         if !online { parts.append("OFFLINE"); return parts.joined(separator: " · ") }
-        if let direct { parts.append(direct ? "DIRECT" : "RELAY") }
+        if direct == false { parts.append("RELAY") }
         if !isComputer { return parts.joined(separator: " · ") }
-        switch answers {
-        case nil: parts.append("CHECKING…")
-        case false?: parts.append("NO HOST")
-        case true?: if let ms { parts.append(String(format: "%.0f MS", ms)) }
+        switch (answers, ssh) {
+        case (true?, _):
+            parts.append("HOST INSTALLED")
+            if time, let ms { parts.append(String(format: "%.0f MS", ms)) }
+        case (false?, true?): parts.append("TERMINAL ONLY")
+        case (false?, false?): parts.append("NO HOST")
+        default: parts.append("CHECKING…")
         }
         return parts.joined(separator: " · ")
     }
@@ -43,7 +59,7 @@ enum Tailnet {
     /// Every device on the tailnet, this Mac first, and what went wrong if
     /// Tailscale could not be asked. Says nothing yet about which run the host.
     static func devices() -> ([Computer], String?) {
-        let me = Computer(name: "This Mac", address: "127.0.0.1", os: "macos")
+        let me = Computer(name: "This Mac", address: "127.0.0.1", os: "macos", ssh: false)
         var st = localStatus()
         var problem: String?
         if st == nil { (st, problem) = cliStatus() }
@@ -58,7 +74,13 @@ enum Tailnet {
             let online = n["Online"] as? Bool ?? false
             var c = Computer(name: n["HostName"] as? String ?? ip, address: ip, os: n["OS"] as? String ?? "", online: online)
             if online { c.direct = !((n["CurAddr"] as? String) ?? "").isEmpty }
-            if !online || !c.isComputer { c.answers = false }
+            if let dns = n["DNSName"] as? String { c.dns = dns.hasSuffix(".") ? String(dns.dropLast()) : dns }
+            if !online || !c.isComputer {
+                c.answers = false
+                c.ssh = false
+            } else if !((n["sshHostKeys"] as? [String]) ?? []).isEmpty {
+                c.ssh = true // Tailscale SSH is on there
+            }
             list.append(c)
         }
         list.sort { ($0.online ? 0 : 1, $0.name.lowercased()) < ($1.online ? 0 : 1, $1.name.lowercased()) }
@@ -142,18 +164,54 @@ enum Tailnet {
         return (st, nil)
     }
 
-    /// Asks each computer for its displays; the ones that answer run the host.
+    /// Asks each computer for its displays, and whether SSH answers there.
+    /// The ones that answer the first run the host. `each` is called once
+    /// per computer, when both are known.
     static func check(_ list: [Computer], each: @escaping (Computer) -> Void) {
         for c in list where c.answers == nil {
+            let lock = NSLock()
+            var c = c
+            var left = c.ssh == nil ? 2 : 1
+            func done(_ change: (inout Computer) -> Void) {
+                lock.lock()
+                change(&c)
+                left -= 1
+                let result = left == 0 ? c : nil
+                lock.unlock()
+                if let result { each(result) }
+            }
             HostCommand.displays(host: c.address, timeout: 3) { r in
-                var c = c
-                c.answers = false
-                if case .success(let (_, reply)) = r {
-                    c.answers = true
-                    c.ms = reply.connectMs
+                done { c in
+                    c.answers = false
+                    if case .success(let (_, reply)) = r {
+                        c.answers = true
+                        c.ms = reply.connectMs
+                    }
                 }
-                each(c)
+            }
+            if c.ssh == nil { answers(c.address, port: 22, timeout: 3) { ok in done { $0.ssh = ok } } }
+        }
+    }
+
+    /// Whether something accepts a connection there in time.
+    static func answers(_ host: String, port: UInt16, timeout: Double, _ result: @escaping (Bool) -> Void) {
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        let queue = DispatchQueue(label: "unafk.answers")
+        var told = false
+        func tell(_ ok: Bool) {
+            guard !told else { return }
+            told = true
+            conn.cancel()
+            result(ok)
+        }
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .ready: tell(true)
+            case .failed, .cancelled: tell(false)
+            default: break
             }
         }
+        conn.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + timeout) { tell(false) }
     }
 }
