@@ -16,7 +16,8 @@ on Linux with Hyprland. Working proof of concept. For contributors, see
 | `host/capture/` | `unafk-capture`, the helper the host starts per session: ScreenCaptureKit capture, VideoToolbox H.264, system audio. |
 | `app/` | The headset app (Meta Quest). Kotlin. 2D windows (`StreamActivity`) and an immersive workspace on Meta Spatial SDK (`WorkspaceActivity`). |
 | `android/` | The phone app. Kotlin, plain Android views. For a phone with a monitor, keyboard and mouse attached. |
-| `shared/` | Android library both apps use: Tailscale sign-in and device list (`DevicesActivity`), the stream (`ScreenStream`), sound (`HostAudio`), self-update (`Updater`). |
+| `shared/` | Android library both apps use: Tailscale sign-in and device list (`DevicesActivity`), the stream (`ScreenStream`), sound (`HostAudio`), self-update (`Updater`), the SSH terminal (`TerminalActivity`, `SshTerminalView`, `SshSession`, `SshKeys`). |
+| `terminal/` | Android library: Termux's `terminal-emulator` and `terminal-view` (Apache-2.0, vendored; see `terminal/UPSTREAM.md`) without the local process, and `TerminalPane`, fed from a remote connection. `:shared` depends on it. |
 | `apple/` | Swift package. `UnafkKit`: connection, H.264 decoding, sound and measurements, with no AppKit in it so an iPhone app can use it. `unafk-mac`: the Mac client, which is also the testbench for the hosts (see below). Needs the Tailscale app on the Mac; it does not embed Tailscale. |
 | `tsbridge/` | Go library that runs a Tailscale node inside the apps (`tsnet`), built with gomobile into `app/libs/tsbridge.aar`. |
 | `scripts/` | `build-host.sh` (Mac host, universal), `build-mac-client.sh`, `sign-mac-client.sh` (Developer ID and notarisation, for handing the client to another Mac), `package-host-mac.sh` (installer .dmg and update .zip, notarised when a Developer ID and notary login are there), `build-host-linux.sh` (release tarballs, cross-built), `install-linux.sh` (what `unafk.app/install` serves), `install-host-linux.sh` (build and run from source), `build-bridge.sh`, `publish-app.sh`, `make-signing-identity.sh`, `release.sh` (everything a release offers, into `build/release/`). |
@@ -146,6 +147,13 @@ session, so the user sees what happens and there is still one viewer.
   pixels in that picture.
 - The same menu adds the server to Claude Code or Codex with that tool's own
   `mcp add` command, or copies the setup as JSON.
+
+## SSH terminal (apps)
+
+- The device list probes port 22 (`Tsbridge.probe`) next to the host's 47800, and reads `ssh` (Tailscale SSH on) from the status. Rows say `host installed` or `terminal only`; host rows that answer SSH get a **Terminal** button. `DevicesActivity.openTerminal` opens `TerminalActivity`; the headset workspace opens terminal panels (`SshTerminalView` on a `ViewPanelRegistration`) from its Computers panel.
+- SSH runs in Go in `tsbridge/ssh.go` over the embedded node: `sshConnect` returns an id at once, then `sshState`, a blocking `sshRead`, `sshWrite`, `sshResize`, `sshClose`. `needs-password` and `host-key-changed` end the session; the app asks and connects again. Known hosts for non-Tailscale-SSH machines are in the bridge's data folder.
+- The device key (`SshKeys`): ed25519 made by `Tsbridge.newSSHKey`, stored in `files/ssh/` sealed with AES-GCM under the Keystore alias `unafk-ssh-wrap`. Kotlin decrypts it per connection; Go copies and wipes it and never writes it.
+- `SshSession` is the shared connection logic (reader thread, single writer thread); `SshTerminalView` is the title bar, prompts and `TerminalPane` used by both the window and the workspace panel. In the terminal Ctrl is Ctrl: the phone's Ctrl/⌘ swap is only in its `StreamActivity`.
 
 ## Host protocol (TCP 47800, tailnet only)
 

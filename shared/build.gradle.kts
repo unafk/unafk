@@ -1,5 +1,5 @@
-// Code both apps use: Tailscale sign-in and the device list, and the
-// connection to a host (video, input, sound).
+// Code both apps use: Tailscale sign-in and the device list, the
+// connection to a host (video, input, sound), and the SSH terminal.
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
@@ -20,4 +20,6 @@ dependencies {
     // Each app packages the bridge itself; a library cannot embed another .aar.
     compileOnly(files("../app/libs/tsbridge.aar"))
     implementation("com.google.zxing:core:3.5.3")
+    // The terminal view; api so the apps can put a TerminalPane on screen too.
+    api(project(":terminal"))
 }

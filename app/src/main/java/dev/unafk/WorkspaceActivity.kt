@@ -64,6 +64,9 @@ import kotlin.math.sin
  * curved wall around the user, its screens side by side; leaving focus puts
  * them back where they were.
  *
+ * Computers that take SSH can also be opened as a terminal panel, carried
+ * like a screen. Computers without the host (terminal only) are listed too.
+ *
  * Unlike the 2D windows, which Horizon OS places, this is a full immersive
  * app, so it does all the placing itself.
  */
@@ -78,11 +81,12 @@ class WorkspaceActivity : AppSystemActivity() {
     }
 
     private class Machine(val name: String, val ip: String, val port: Int, val tunnel: Long, val relayed: Boolean, var displays: List<JSONObject>) {
+        var ssh = false // SSH answers too: a terminal can be opened on it
         val screens = mutableListOf<Screen>()
         var connected = false
         var slot = 0
         var audioGeneration = 0
-        val color: Int get() = COLORS[(name.hashCode() and 0x7fffffff) % COLORS.size]
+        val color: Int get() = colorOf(name)
     }
 
     private inner class Screen(val machine: Machine, val index: Int, val stream: ScreenStream, val pixelW: Int, val pixelH: Int) :
@@ -104,6 +108,22 @@ class WorkspaceActivity : AppSystemActivity() {
             bar?.setComponent(Transform(Pose(Vector3(pos.x, pos.y - width / aspect / 2 - BAR_GAP - BAR_H / 2, pos.z), Quaternion(0f, yaw, 0f))))
         }
     }
+
+    /** A terminal on a computer, on its own panel with a small bar below it. */
+    private inner class Term(val name: String, val ip: String) : Placed("place:term:$name") {
+        var entity: Entity? = null
+        var bar: Entity? = null
+        var view: SshTerminalView? = null
+        override fun apply() {
+            entity?.setComponents(Transform(Pose(pos, Quaternion(0f, yaw, 0f))), Scale(Vector3(width / TERM_W, width / TERM_W, 1f)))
+            val h = width * TERM_H / TERM_W
+            bar?.setComponent(Transform(Pose(Vector3(pos.x, pos.y - h / 2 - BAR_GAP - BAR_H / 2, pos.z), Quaternion(0f, yaw, 0f))))
+        }
+    }
+
+    private val sshOnly = mutableListOf<Pair<String, String>>() // computers without the host that take SSH; main thread only
+    private val terms = LinkedHashMap<String, Term>() // open terminals by computer name; main thread only
+    private var keyboardTerm: Term? = null // the terminal the pointer was last on, if more recent than a screen
 
     private var handsOn = true // whether tracked hands may point at, click on and move screens
 
@@ -181,6 +201,7 @@ class WorkspaceActivity : AppSystemActivity() {
 
     override fun onSpatialShutdown() {
         alive = false
+        for (t in terms.values) t.view?.destroy()
         for (m in machines) {
             for (s in m.screens) s.stream.stop()
             if (m.tunnel != 0L) runCatching { Tsbridge.closeTunnel(m.tunnel) }
@@ -202,27 +223,34 @@ class WorkspaceActivity : AppSystemActivity() {
             val devices = status.optJSONArray("devices") ?: JSONArray()
             val known = synchronized(machines) { machines.map { it.ip }.toSet() }
             val found = java.util.Collections.synchronizedList(mutableListOf<Machine>())
+            val sshFound = java.util.Collections.synchronizedList(mutableListOf<Pair<String, String>>())
             (0 until devices.length()).map { devices.getJSONObject(it) }
                 .filter { it.optBoolean("online") && it.optString("ip") !in known }
                 .map { d ->
                     thread(name = "probe-${d.optString("name")}") {
                         val ip = d.optString("ip")
+                        val ssh = d.optBoolean("ssh") || runCatching { Tsbridge.probe(ip, SshSession.SSH_PORT, 3000) }.getOrDefault(false)
                         var tunnel = 0L
                         try {
                             tunnel = Tsbridge.openTunnel(ip, HOST_PORT)
                             val displays = fetchDisplays(tunnel.toInt())
                             val relayed = Tsbridge.pathTo(ip).startsWith("relay")
-                            found.add(Machine(d.optString("name"), ip, tunnel.toInt(), tunnel, relayed, displays))
+                            found.add(Machine(d.optString("name"), ip, tunnel.toInt(), tunnel, relayed, displays).also { it.ssh = ssh })
                         } catch (e: Exception) {
                             if (tunnel != 0L) runCatching { Tsbridge.closeTunnel(tunnel) }
+                            if (ssh) sshFound.add(d.optString("name") to ip)
                         }
                     }
                 }.forEach { it.join() }
-            Log.i(TAG, "workspace: hosts found: ${found.map { it.name }}")
+            Log.i(TAG, "workspace: hosts found: ${found.map { it.name }}, terminal only: ${sshFound.map { it.first }}")
             while (alive && !sceneReady) Thread.sleep(100)
             if (!alive) return
             runOnUiThread {
                 synchronized(machines) { machines.addAll(found.sortedBy { it.name.lowercase() }) }
+                val hosts = machines.map { it.name }.toSet()
+                sshOnly.removeAll { it.first in hosts }
+                for (c in sshFound) if (sshOnly.none { it.first == c.first } && c.first !in hosts) sshOnly.add(c)
+                sshOnly.sortBy { it.first.lowercase() }
                 showControlPanel()
                 refreshRows()
                 // Computers that were connected last time come straight back.
@@ -266,7 +294,7 @@ class WorkspaceActivity : AppSystemActivity() {
             setPadding(dp(18), dp(14), dp(18), dp(12))
         }
         root.addView(label(context, "Computers", 20f, Color.WHITE, bold = true))
-        root.addView(label(context, "Connect adds a computer's screens. Hold grip on a screen or its bar to move it; thumbstick while holding: up/down nearer or farther, left/right smaller or bigger. Keyboard: Ctrl+Alt+C brings this panel, Ctrl+Alt+Q exits.", 10.5f, GREY))
+        root.addView(label(context, "Connect adds a computer's screens, Terminal a terminal on it. Hold grip on a screen or its bar to move it; thumbstick while holding: up/down nearer or farther, left/right smaller or bigger. Keyboard: Ctrl+Alt+C brings this panel, Ctrl+Alt+Q exits.", 10.5f, GREY))
         val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         rows = list
         root.addView(list, LinearLayout.LayoutParams(MATCH, 0, 1f))
@@ -294,8 +322,8 @@ class WorkspaceActivity : AppSystemActivity() {
     private fun refreshRows() {
         val list = rows ?: return
         list.removeAllViews()
-        if (machines.isEmpty()) {
-            list.addView(label(list.context, "No computer answered. Start unafk host on a computer, then Refresh.", 13f, GREY))
+        if (machines.isEmpty() && sshOnly.isEmpty()) {
+            list.addView(label(list.context, "No computer answered. Start unafk host on a computer, or turn on SSH, then Refresh.", 13f, GREY))
             return
         }
         for (m in machines) {
@@ -308,12 +336,113 @@ class WorkspaceActivity : AppSystemActivity() {
             row.addView(View(list.context).apply { background = rounded(m.color, 99f) }, LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(10) })
             val n = m.displays.size
             row.addView(label(list.context, "${m.name}\n$n screen${if (n == 1) "" else "s"}", 13f, Color.WHITE), LinearLayout.LayoutParams(0, WRAP, 1f))
+            if (m.ssh) row.addView(terminalPill(list.context, m.name, m.ip, m.color), LinearLayout.LayoutParams(dp(84), dp(32)).apply { marginEnd = dp(6) })
             row.addView(
                 pill(list.context, if (m.connected) "Disconnect" else "Connect", m.color, filled = m.connected) { if (m.connected) disconnect(m) else connect(m) },
                 LinearLayout.LayoutParams(dp(112), dp(32)),
             )
             list.addView(row, LinearLayout.LayoutParams(MATCH, dp(50)).apply { topMargin = dp(8) })
         }
+        for ((name, ip) in sshOnly) {
+            val row = LinearLayout(list.context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rounded(Color.rgb(25, 28, 34), 12f)
+                setPadding(dp(12), 0, dp(8), 0)
+            }
+            val color = colorOf(name)
+            row.addView(View(list.context).apply { background = rounded(color, 99f) }, LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(10) })
+            row.addView(label(list.context, "$name\nterminal only", 13f, Color.WHITE), LinearLayout.LayoutParams(0, WRAP, 1f))
+            row.addView(terminalPill(list.context, name, ip, color), LinearLayout.LayoutParams(dp(112), dp(32)))
+            list.addView(row, LinearLayout.LayoutParams(MATCH, dp(50)).apply { topMargin = dp(8) })
+        }
+    }
+
+    private fun terminalPill(context: Context, name: String, ip: String, color: Int): TextView {
+        val open = name in terms
+        return pill(context, if (open) "Close terminal" else "Terminal", color, filled = open) {
+            if (name in terms) closeTerminal(name) else openTerminal(name, ip)
+        }.apply { if (open) textSize = 11f }
+    }
+
+    // ---- terminals ---------------------------------------------------------
+
+    private fun openTerminal(name: String, ip: String) {
+        if (name in terms) return
+        val t = Term(name, ip)
+        terms[name] = t
+        val id = nextPanelId++
+        registerPanel(
+            ViewPanelRegistration(
+                id,
+                { _, context ->
+                    SshTerminalView(context, name, ip).also { v ->
+                        t.view = v
+                        v.start()
+                    }
+                },
+                { UIPanelSettings(shape = QuadShapeOptions(width = TERM_W, height = TERM_H), display = DpPerMeterDisplayOptions(dpPerMeter = TERM_DP_PER_METER)) },
+            )
+        )
+        if (!restore(t)) placeTerminal(t)
+        t.entity = Entity.create(Panel(id), Transform(Pose(t.pos, Quaternion(0f, t.yaw, 0f))))
+        trackHover(t.entity!!, t)
+        systemManager.findSystem<SceneObjectSystem>().getSceneObject(t.entity!!)?.thenAccept { sceneObject ->
+            sceneObject.addInputListener(object : InputListener {
+                override fun onInput(receiver: SceneObject, hitInfo: HitInfo, sourceOfInput: Entity, changed: Int, clicked: Int, downTime: Long): Boolean {
+                    keyboardTerm = t
+                    return false
+                }
+            })
+        }
+
+        val barId = nextPanelId++
+        registerPanel(
+            ViewPanelRegistration(
+                barId,
+                { _, context -> termBarView(context, t) },
+                { UIPanelSettings(shape = QuadShapeOptions(width = BAR_W, height = BAR_H), display = DpPerMeterDisplayOptions(dpPerMeter = DP_PER_METER)) },
+            )
+        )
+        t.bar = Entity.create(Panel(barId), Transform(Pose(t.pos, Quaternion(0f, t.yaw, 0f))))
+        trackHover(t.bar!!, t)
+        t.apply()
+        keyboardTerm = t
+        Log.i(TAG, "workspace: terminal on $name")
+        refreshRows()
+    }
+
+    private fun closeTerminal(name: String) {
+        val t = terms.remove(name) ?: return
+        t.view?.destroy()
+        runCatching { t.entity?.destroy() }
+        runCatching { t.bar?.destroy() }
+        hovers.values.removeAll { it.target === t }
+        grabs.values.removeAll { it.target === t }
+        if (keyboardTerm === t) keyboardTerm = null
+        refreshRows()
+    }
+
+    private fun termBarView(context: Context, t: Term): View {
+        val color = colorOf(t.name)
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(Color.rgb(13, 15, 19), 99f, Color.rgb(74, 80, 90))
+            setPadding(dp(14), 0, dp(6), 0)
+        }
+        row.addView(View(context).apply { background = rounded(color, 99f) }, LinearLayout.LayoutParams(dp(11), dp(11)).apply { marginEnd = dp(9) })
+        row.addView(label(context, "${t.name} · terminal", 13f, Color.WHITE).apply { maxLines = 1 }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        row.addView(pill(context, "Close", color, filled = true) { closeTerminal(t.name) }, LinearLayout.LayoutParams(dp(96), dp(30)))
+        return row
+    }
+
+    /** A new terminal goes in front of the user, a little below eye level. */
+    private fun placeTerminal(t: Term) {
+        val at = head()
+        t.yaw = yawOf(at.q)
+        t.width = TERM_DEFAULT_WIDTH
+        t.pos = onArc(at.t, t.yaw, 1.1f, at.t.y - 0.1f)
     }
 
     // ---- connecting --------------------------------------------------------
@@ -563,7 +692,7 @@ class WorkspaceActivity : AppSystemActivity() {
             val s = c.buttonState
             if (s and (ButtonBits.ButtonThumbLU or ButtonBits.ButtonThumbRU) != 0) grab.local = grab.local * (1f + 1.2f * dt)
             if (s and (ButtonBits.ButtonThumbLD or ButtonBits.ButtonThumbRD) != 0 && grab.local.length() > 0.35f) grab.local = grab.local * (1f - 1.2f * dt)
-            if (t is Screen) {
+            if (t is Screen || t is Term) {
                 if (s and (ButtonBits.ButtonThumbLR or ButtonBits.ButtonThumbRR) != 0) t.width = (t.width * (1f + 0.9f * dt)).coerceAtMost(4f)
                 if (s and (ButtonBits.ButtonThumbLL or ButtonBits.ButtonThumbRL) != 0) t.width = (t.width * (1f - 0.9f * dt)).coerceAtLeast(0.25f)
             }
@@ -664,6 +793,7 @@ class WorkspaceActivity : AppSystemActivity() {
             hovers[sourceOfInput.id] = Hover(screen, System.nanoTime())
             if (grabs.isNotEmpty()) return true // something is being carried; the thumbstick belongs to that
             keyboardTo = screen.machine
+            keyboardTerm = null
             val uv = hitInfo.textureCoordinate
             val x = uv.x.coerceIn(0f, 1f)
             val y = uv.y.coerceIn(0f, 1f)
@@ -870,6 +1000,12 @@ class WorkspaceActivity : AppSystemActivity() {
             }
             return true
         }
+        // A terminal the pointer was last on takes the keyboard.
+        keyboardTerm?.view?.let { v ->
+            // Focus inside the panel (without the soft keyboard), so the key reaches the terminal.
+            if (!v.pane.hasFocus()) v.pane.requestFocus()
+            if (v.pane.dispatchKeyEvent(ev)) return true
+        }
         val stream = keyboardTo?.screens?.firstOrNull { it.stream.connected }?.stream ?: return super.dispatchKeyEvent(ev)
         if (ev.action == KeyEvent.ACTION_DOWN || ev.action == KeyEvent.ACTION_UP) {
             stream.send("""{"t":"k","c":${ev.keyCode},"d":${ev.action == KeyEvent.ACTION_DOWN},"m":${ev.metaState}}""")
@@ -906,6 +1042,7 @@ class WorkspaceActivity : AppSystemActivity() {
     }
 
     companion object {
+        private fun colorOf(name: String) = COLORS[(name.hashCode() and 0x7fffffff) % COLORS.size]
         private const val TAG = "unafk"
         private const val HOST_PORT = 47800L
         private const val BASE_WIDTH = 1f // metres; a flat screen panel is made this wide and then scaled
@@ -921,6 +1058,10 @@ class WorkspaceActivity : AppSystemActivity() {
         private const val CONTROL_W = 0.44f
         private const val CONTROL_H = 0.44f
         private const val DP_PER_METER = 1000f
+        private const val TERM_W = 1f // metres; a terminal panel is made this wide and then scaled
+        private const val TERM_H = 0.62f
+        private const val TERM_DP_PER_METER = 900f
+        private const val TERM_DEFAULT_WIDTH = 0.9f
         private const val SCROLL_STEP = 12
         private const val MOUSE_SPEED = 1.4f
         private const val MOUSE_REFERENCE = 1920f // mouse counts across a screen at speed 1
