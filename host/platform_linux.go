@@ -122,7 +122,10 @@ func videoCommand(w, h, fps, kbps int, d display, cursor bool) (string, []string
 	if d.Virtual {
 		bin, err := exec.LookPath("wf-recorder")
 		return bin, []string{
-			"-o", d.name, "-y", "-r", fmt.Sprint(fps),
+			// -D: a frame at every refresh, not only when the picture changes. A
+			// virtual screen that nobody has drawn on yet is still, and without
+			// this the viewer would get no video at all until something moved.
+			"-o", d.name, "-y", "-D", "-r", fmt.Sprint(fps),
 			"-c", "h264_vaapi", "-d", "/dev/dri/renderD128",
 			"-F", fmt.Sprintf("scale_vaapi=w=%d:h=%d:format=nv12", w, h),
 			"-p", fmt.Sprintf("b=%dk", kbps), "-p", "rc_mode=CBR", "-p", "bf=0",
