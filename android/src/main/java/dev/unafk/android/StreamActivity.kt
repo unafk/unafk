@@ -4,12 +4,16 @@ import android.app.Activity
 import android.app.Presentation
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputType
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
@@ -23,7 +27,12 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -58,6 +67,11 @@ import kotlin.concurrent.thread
  * app tells the host where it is over the picture. By default that pointer is
  * also the one seen, because it moves at once; the computer's own pointer
  * arrives with the picture, a moment later, and is left out of it.
+ *
+ * Without a mouse and keyboard the phone's own screen does both jobs: fingers
+ * move and click the pointer (directly, or as on a laptop's touchpad), two
+ * fingers scroll or pinch to zoom the picture, and the phone's keyboard types
+ * into the computer, with a row of the keys it lacks above it.
  */
 class StreamActivity : Activity(), DisplayManager.DisplayListener {
     private val ui = Handler(Looper.getMainLooper())
@@ -104,11 +118,22 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
     private lateinit var edgeKeys: ImageView
     private lateinit var edgeFull: ImageView
 
+    // Fingers only: the phone's keyboard, the touchpad switch and the pointer drawn for it.
+    private lateinit var tools: LinearLayout
+    private lateinit var zoomMap: ZoomMap
+    private lateinit var toolKeys: ImageView
+    private lateinit var toolPad: ImageView
+    private lateinit var keyInput: KeyInput
+    private lateinit var keyBar: HorizontalScrollView
+    private lateinit var arrow: View
+    private val stickyKeys = mutableMapOf<Int, TextView>() // modifier key code to its key in the row
+
     private lateinit var modal: FrameLayout
     private lateinit var sheet: View
     private lateinit var settings: View
     private lateinit var swapSwitch: Ui.Toggle
     private lateinit var pointerSwitch: Ui.Toggle
+    private lateinit var padSwitch: Ui.Toggle
 
     private data class Chip(val box: LinearLayout, val icon: ImageView, val label: TextView)
     private lateinit var pathChip: Chip
@@ -149,6 +174,10 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
     private var soundOn = true
     private var swapKeys = true
     private var ownPointer = true
+    private var touchpad = false // a finger moves the pointer as on a laptop's touchpad
+    private var keysShown = false // the phone's keyboard is up
+    private var sticky = 0 // modifiers from the key row, waiting for the next key (meta state bits)
+    private var zoom = 1f // how far the picture on the phone is zoomed in
     private var notice: Ui.Notice? = null // something that just happened; shown for a while
     private var noticeUntil = 0L
     private var shownComputers = ""
@@ -217,10 +246,20 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
         soundOn = prefs.getBoolean("sound", true)
         swapKeys = prefs.getBoolean("swap", true)
         ownPointer = prefs.getBoolean("ownPointer", true)
+        touchpad = prefs.getBoolean("touchpad", false)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
-        localVideo = SurfaceView(this).apply { holder.addCallback(surfaces); keepScreenOn = true }
+        localVideo = SurfaceView(this).apply {
+            holder.addCallback(surfaces)
+            keepScreenOn = true
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyZoom() }
+        }
+        arrow = Arrow(this).apply { visibility = View.GONE }
+        zoomMap = ZoomMap(this).apply { visibility = View.GONE }
         videoBox = FrameLayout(this).apply {
             addView(localVideo, FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER))
+            addView(arrow, FrameLayout.LayoutParams(dp(18), dp(24), Gravity.TOP or Gravity.START))
+            addView(zoomMap, FrameLayout.LayoutParams(dp(112), dp(70), Gravity.BOTTOM or Gravity.START).apply { bottomMargin = dp(10); marginStart = dp(10) })
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fit() }
             listenForPointer(this)
         }
@@ -232,16 +271,26 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
             isFocusableInTouchMode = true
             addView(videoBox, FrameLayout.LayoutParams(MATCH, MATCH))
             addView(surfacePage, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(keyInput, FrameLayout.LayoutParams(1, 1))
             addView(hint, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(14) })
+            addView(tools, FrameLayout.LayoutParams(WRAP, dp(40), Gravity.BOTTOM or Gravity.END).apply { bottomMargin = dp(10); marginEnd = dp(10) })
+            addView(keyBar, FrameLayout.LayoutParams(MATCH, dp(44), Gravity.BOTTOM))
             addView(handle, FrameLayout.LayoutParams(WRAP, dp(28), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(10) })
             addView(edgeBar, FrameLayout.LayoutParams(minOf(resources.displayMetrics.widthPixels - dp(32), dp(600)), dp(52), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
             addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
             addView(drawer)
             addView(modal, FrameLayout.LayoutParams(MATCH, MATCH))
-            // Keep clear of the status bar, camera cutout and gesture bar.
+            // Keep clear of the status bar, camera cutout and gesture bar, and of the keyboard when it is up.
             setOnApplyWindowInsetsListener { v, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                val keyboard = insets.getInsets(WindowInsets.Type.ime())
+                v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard.bottom))
+                val up = insets.isVisible(WindowInsets.Type.ime())
+                if (up != keysShown) {
+                    keysShown = up
+                    if (!up) clearSticky()
+                    applyChrome()
+                }
                 insets
             }
         }
@@ -427,10 +476,57 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
             addView(Ui.icon(context, R.drawable.ic_chevron_down, Ui.MUTED, 14f).apply { (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8) })
             tap { drawerOpen = true; applyChrome() }
         }
-        hint = Ui.label(this, "Drag to move · tap to click · two fingers to scroll", 11f, Ui.MUTED).apply {
+        hint = Ui.label(this, "", 11f, Ui.MUTED).apply {
             background = Ui.box(context, 0xB30A0B0D.toInt(), radius = 14f)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             visibility = View.GONE
+        }
+        // Beside the picture when fingers are all there is: the keyboard, and the touchpad switch.
+        fun tool(res: Int, run: () -> Unit) = ImageView(this).apply {
+            setImageResource(res)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            tap(run)
+        }
+        toolKeys = tool(R.drawable.ic_keyboard) { showKeys(true) }
+        toolPad = tool(R.drawable.ic_mouse_pointer_2) { setTouchpad(!touchpad) }
+        tools = LinearLayout(this).apply {
+            background = Ui.box(context, 0xCC0A0B0D.toInt(), radius = 20f)
+            visibility = View.GONE
+            addView(toolPad)
+            addView(toolKeys)
+        }
+        keyInput = KeyInput(this)
+        keyBar = HorizontalScrollView(this).apply {
+            setBackgroundColor(Ui.BG)
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            isClickable = true
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(6), 0, dp(6), 0)
+                fun key(word: String, run: (TextView) -> Unit) = Ui.label(context, word, 13f, Ui.TEXT, caps = false).apply {
+                    gravity = Gravity.CENTER
+                    background = Ui.pressable(context, Ui.SURFACE, stroke = Ui.LINE)
+                    minWidth = dp(44)
+                    setPadding(dp(10), 0, dp(10), 0)
+                    layoutParams = LinearLayout.LayoutParams(WRAP, dp(34)).apply { marginEnd = dp(6) }
+                    tap { run(this) }
+                }
+                fun plain(word: String, code: Int) = addView(key(word) { tapKey(code) })
+                fun modifier(word: String, code: Int, bit: Int) = addView(key(word) { toggleSticky(bit) }.also { stickyKeys[bit] = it })
+                plain("esc", KeyEvent.KEYCODE_ESCAPE)
+                plain("tab", KeyEvent.KEYCODE_TAB)
+                modifier("ctrl", KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
+                modifier("alt", KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON)
+                modifier("⌘", KeyEvent.KEYCODE_META_LEFT, KeyEvent.META_META_ON or KeyEvent.META_META_LEFT_ON)
+                plain("←", KeyEvent.KEYCODE_DPAD_LEFT)
+                plain("↓", KeyEvent.KEYCODE_DPAD_DOWN)
+                plain("↑", KeyEvent.KEYCODE_DPAD_UP)
+                plain("→", KeyEvent.KEYCODE_DPAD_RIGHT)
+                plain("del", KeyEvent.KEYCODE_FORWARD_DEL)
+                addView(key("hide") { showKeys(false) })
+            })
         }
         scrim = View(this).apply {
             setBackgroundColor(0x80000000.toInt())
@@ -535,6 +631,7 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
         sheet = shortcutSheet(this, roomy = false).apply { visibility = View.GONE }
         swapSwitch = Ui.Toggle(this)
         pointerSwitch = Ui.Toggle(this)
+        padSwitch = Ui.Toggle(this)
         fun setting(title: String, sub: String, toggle: Ui.Toggle, run: () -> Unit) = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(12), 0, dp(12))
@@ -565,6 +662,10 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
                 applyPointer()
                 startStream() // the computer's pointer is put into or left out of the picture
                 refresh()
+            })
+            addView(Ui.divider(context))
+            addView(setting("Touchpad", "A finger moves the pointer from where it is, as on a laptop", padSwitch) {
+                setTouchpad(!touchpad)
             })
             addView(Ui.divider(context))
             addView(Ui.label(context, "Done", 12f, Ui.ACCENT, bold = true).apply {
@@ -739,6 +840,7 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
         edgeFull.setImageResource(if (full) R.drawable.ic_minimize else R.drawable.ic_maximize)
         swapSwitch.on = swapKeys
         pointerSwitch.on = ownPointer
+        padSwitch.on = touchpad
         applyChrome()
     }
 
@@ -792,7 +894,20 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
         val mouse = onMonitor()
         handle.visibility = if (sharing && !mouse && !drawerOpen && (!full || handlePeek)) View.VISIBLE else View.GONE
         edgeBar.visibility = if (sharing && !drawerOpen && (edgeHover || (mouse && !full))) View.VISIBLE else View.GONE
-        hint.visibility = if (sharing && hintShown && !drawerOpen) View.VISIBLE else View.GONE
+        hint.visibility = if (sharing && hintShown && !drawerOpen && !keysShown) View.VISIBLE else View.GONE
+        hint.text = if (touchpad) "Slide to move · tap to click · two fingers: tap for right click, drag to scroll, pinch to zoom · zoomed: drag the map to move"
+        else "Touch to point · tap to click · hold for right click · two fingers scroll, pinch to zoom · zoomed: drag the map to move"
+        // Fingers only: with a mouse on a monitor there is a keyboard too.
+        tools.visibility = if (sharing && !mouse && !drawerOpen && !keysShown && (!full || handlePeek)) View.VISIBLE else View.GONE
+        toolPad.imageTintList = ColorStateList.valueOf(if (touchpad) Ui.ACCENT else Ui.TEXT)
+        toolKeys.imageTintList = ColorStateList.valueOf(Ui.TEXT)
+        keyBar.visibility = if (sharing && keysShown) View.VISIBLE else View.GONE
+        // The row of keys sits on the picture's bottom edge; make room for it.
+        (videoBox.layoutParams as? FrameLayout.LayoutParams)?.let {
+            val room = if (sharing && keysShown) dp(44) else 0
+            if (it.bottomMargin != room) { it.bottomMargin = room; videoBox.layoutParams = it }
+        }
+        placeArrow()
         scrim.visibility = if (sharing && drawerOpen) View.VISIBLE else View.GONE
         if (sharing && drawerOpen && drawer.visibility != View.VISIBLE) {
             // Beside the picture on a wide window, under it on a tall one.
@@ -1061,6 +1176,8 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
         if (hostPort == 0) return
         stream?.stop()
         picture = false
+        zoom = 1f
+        applyZoom()
         // No point asking for more rows than the monitor has.
         val rows = (video?.display ?: display)?.mode?.physicalHeight ?: 1080
         val height = if (relayed) 720 else minOf(maxOf(rows, 720), 1440)
@@ -1153,6 +1270,156 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
         // otherwise the computer's own. An older host cannot leave it out.
         val own = ownPointer && stream?.pointerInPicture == false
         for (b in pointerBoxes) b.pointerIcon = if (own) null else hiddenPointer
+        placeArrow()
+    }
+
+    // ---- zoom, and the pointer drawn for the touchpad ------------------------
+
+    /** The pointer for touchpad use, drawn here because a finger has no arrow of its own. The tip is the top left corner. */
+    private class Arrow(c: Context) : View(c) {
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND }
+        private val shape = Path()
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            val u = w / 12f
+            edge.strokeWidth = u
+            shape.rewind()
+            shape.moveTo(u, u); shape.lineTo(u, 13 * u); shape.lineTo(4.2f * u, 10.2f * u); shape.lineTo(6.6f * u, 15.4f * u)
+            shape.lineTo(8.6f * u, 14.5f * u); shape.lineTo(6.3f * u, 9.4f * u); shape.lineTo(10.6f * u, 9.4f * u); shape.close()
+        }
+        override fun onDraw(canvas: Canvas) {
+            canvas.drawPath(shape, fill)
+            canvas.drawPath(shape, edge)
+        }
+    }
+
+    /**
+     * Applies [zoom] to the picture on the phone and keeps it in the window: centred while it
+     * is smaller than the window, and never showing an empty edge once it is larger.
+     */
+    private fun applyZoom(panX: Float = localVideo.translationX, panY: Float = localVideo.translationY) {
+        val v = localVideo
+        if (v.width == 0 || v.height == 0) return
+        if (video !== v) zoom = 1f
+        fun clamp(pan: Float, start: Int, size: Int, room: Int): Float {
+            val shown = size * zoom
+            return if (shown <= room) (room - shown) / 2 - start else pan.coerceIn(room - shown - start, -start.toFloat())
+        }
+        v.pivotX = 0f
+        v.pivotY = 0f
+        v.scaleX = zoom
+        v.scaleY = zoom
+        v.translationX = clamp(panX, v.left, v.width, videoBox.width)
+        v.translationY = clamp(panY, v.top, v.height, videoBox.height)
+        placeArrow()
+        placeMap()
+    }
+
+    /**
+     * The whole picture in small while it is zoomed, with the part in sight marked. Dragging
+     * the mark moves the picture, which fingers on the picture itself cannot do: there they
+     * point, click and scroll on the computer.
+     */
+    private inner class ZoomMap(c: Context) : View(c) {
+        private val back = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC0A0B0D.toInt() }
+        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.MUTED; style = Paint.Style.STROKE; strokeWidth = dp(1).toFloat() }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = (Ui.ACCENT and 0x00FFFFFF) or 0x55000000 }
+        private val mark = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT; style = Paint.Style.STROKE; strokeWidth = dp(2).toFloat() }
+        private val r = dp(6).toFloat()
+
+        override fun onDraw(canvas: Canvas) {
+            val v = localVideo
+            if (v.width == 0 || v.height == 0) return
+            val w = width.toFloat(); val h = height.toFloat()
+            canvas.drawRoundRect(0f, 0f, w, h, r, r, back)
+            canvas.drawRoundRect(0.5f, 0.5f, w - 0.5f, h - 0.5f, r, r, line)
+            val shownW = v.width * zoom; val shownH = v.height * zoom
+            val l = (-(v.left + v.translationX) / shownW).coerceIn(0f, 1f)
+            val t = (-(v.top + v.translationY) / shownH).coerceIn(0f, 1f)
+            val rr = ((videoBox.width - v.left - v.translationX) / shownW).coerceIn(0f, 1f)
+            val b = ((videoBox.height - v.top - v.translationY) / shownH).coerceIn(0f, 1f)
+            canvas.drawRoundRect(l * w, t * h, rr * w, b * h, r / 2, r / 2, fill)
+            canvas.drawRoundRect(l * w + 1, t * h + 1, rr * w - 1, b * h - 1, r / 2, r / 2, mark)
+        }
+
+        @android.annotation.SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    val v = localVideo
+                    val fx = (ev.x / width).coerceIn(0f, 1f)
+                    val fy = (ev.y / height).coerceIn(0f, 1f)
+                    // Put the touched spot in the middle of the window.
+                    applyZoom(videoBox.width / 2f - v.left - fx * v.width * zoom, videoBox.height / 2f - v.top - fy * v.height * zoom)
+                }
+            }
+            return true
+        }
+    }
+
+    /** Shows the map only while there is more picture than window, in the picture's shape. */
+    private fun placeMap() {
+        if (!::zoomMap.isInitialized) return
+        val v = localVideo
+        val wanted = zoom > 1f && external == null && video === v && v.width > 0 && v.height > 0
+        zoomMap.visibility = if (wanted) View.VISIBLE else View.GONE
+        if (!wanted) return
+        val lp = zoomMap.layoutParams
+        val long = dp(112)
+        val w: Int; val h: Int
+        if (v.width >= v.height) { w = long; h = (long * v.height / v.width).coerceAtLeast(dp(24)) }
+        else { h = long; w = (long * v.width / v.height).coerceAtLeast(dp(24)) }
+        if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; zoomMap.layoutParams = lp }
+        zoomMap.invalidate()
+    }
+
+    /** Zooms to [to], keeping what is under ([fx], [fy]) there, moved by ([dx], [dy]). */
+    private fun zoomAround(fx: Float, fy: Float, to: Float, dx: Float, dy: Float) {
+        val v = localVideo
+        val x = (fx - v.left - v.translationX) / zoom
+        val y = (fy - v.top - v.translationY) / zoom
+        zoom = if (to < 1.03f) 1f else to.coerceAtMost(MAX_ZOOM)
+        applyZoom(fx + dx - v.left - x * zoom, fy + dy - v.top - y * zoom)
+    }
+
+    /** Where the pointer is in the window holding the picture, in pixels. */
+    private fun pointerAt(): Pair<Float, Float> {
+        val v = localVideo
+        return v.left + v.translationX + px * v.width * zoom to v.top + v.translationY + py * v.height * zoom
+    }
+
+    /** Moves a zoomed picture along so that the pointer stays in sight. */
+    private fun followPointer() {
+        if (zoom > 1f) {
+            val (x, y) = pointerAt()
+            val edge = dp(48).toFloat()
+            var panX = localVideo.translationX
+            var panY = localVideo.translationY
+            if (x < edge) panX += edge - x else if (x > videoBox.width - edge) panX -= x - (videoBox.width - edge)
+            if (y < edge) panY += edge - y else if (y > videoBox.height - edge) panY -= y - (videoBox.height - edge)
+            applyZoom(panX, panY)
+        } else placeArrow()
+    }
+
+    private fun placeArrow() {
+        if (!::arrow.isInitialized) return
+        // Only when nothing else shows the pointer: the computer's own is left out of the picture.
+        val wanted = touchpad && external == null && video === localVideo && picture && stream?.pointerInPicture == false
+        arrow.visibility = if (wanted) View.VISIBLE else View.GONE
+        if (!wanted) return
+        val (x, y) = pointerAt()
+        arrow.translationX = x - arrow.width / 12f
+        arrow.translationY = y - arrow.width / 12f
+    }
+
+    private fun setTouchpad(on: Boolean) {
+        touchpad = on
+        prefs.edit().putBoolean("touchpad", on).apply()
+        hintShown = true
+        ui.removeCallbacks(hideHint)
+        ui.postDelayed(hideHint, 6000)
+        refresh()
     }
 
     private var edgeSide = 0
@@ -1169,8 +1436,9 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
             pointerLogged++
             Log.i(TAG, "pointer event action=${ev.actionMasked} source=0x${Integer.toHexString(ev.source)} tool=${ev.getToolType(0)} relX=${ev.getAxisValue(MotionEvent.AXIS_RELATIVE_X)}")
         }
-        val rx = (ev.x - v.left) / v.width
-        val ry = (ev.y - v.top) / v.height
+        // The picture on the phone may be zoomed and moved.
+        val rx = (ev.x - v.left - v.translationX) / (v.width * v.scaleX)
+        val ry = (ev.y - v.top - v.translationY) / (v.height * v.scaleY)
         if (ev.actionMasked == MotionEvent.ACTION_SCROLL) {
             val dx = ev.getAxisValue(MotionEvent.AXIS_HSCROLL) * SCROLL_PIXELS
             val dy = ev.getAxisValue(MotionEvent.AXIS_VSCROLL) * SCROLL_PIXELS
@@ -1242,17 +1510,40 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
     private var fingerDownAt = 0L
     private var fingerDownX = 0f
     private var fingerDownY = 0f
+    private var fingerLastX = 0f
+    private var fingerLastY = 0f
     private var fingerMoved = false
     private var fingerDragging = false
     private var twoFingers = false
+    private var twoGesture = 0 // what two fingers turned out to be doing: 0 not known yet, 1 scrolling, 2 zooming
+    private var twoStartX = 0f
+    private var twoStartY = 0f
+    private var twoStartSpan = 0f
+    private var zoomStart = 1f
     private var lastTapAt = 0L
     private var scrollX = 0f
     private var scrollY = 0f
 
+    private fun click(button: Int) {
+        send("""{"t":"b","b":$button,"d":true,"x":$px,"y":$py}""")
+        send("""{"t":"b","b":$button,"d":false,"x":$px,"y":$py}""")
+    }
+
+    /** A finger kept still on the picture is a right click. */
+    private val longPress = Runnable {
+        if (!fingerMoved && !twoFingers && !fingerDragging) {
+            fingerMoved = true // the finger coming up is not a click as well
+            videoBox.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            click(1)
+        }
+    }
+
     /**
-     * A finger on the picture. The pointer goes where the finger is; a short
-     * touch is a click, two fingers scroll, and a second touch right after a
-     * tap holds the button down for dragging.
+     * Fingers on the picture. One finger is the pointer: where it touches, or
+     * with the touchpad on, moved from where it was as on a laptop. A short
+     * touch is a click, a second touch right after a tap holds the button
+     * down for dragging, and a finger kept still is a right click. Two
+     * fingers scroll, pinch to zoom the picture, or tap for a right click.
      */
     private fun onFinger(box: View, ev: MotionEvent, rx: Float, ry: Float): Boolean {
         val now = ev.eventTime
@@ -1262,6 +1553,7 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
             for (i in 0 until ev.pointerCount) { x += ev.getX(i); y += ev.getY(i) }
             return x / ev.pointerCount to y / ev.pointerCount
         }
+        fun span() = Math.hypot((ev.getX(0) - ev.getX(1)).toDouble(), (ev.getY(0) - ev.getY(1)).toDouble()).toFloat()
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 // In full screen the handle is hidden; a touch at the top brings it back for a moment.
@@ -1275,17 +1567,27 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
                 fingerDownAt = now
                 fingerDownX = ev.x
                 fingerDownY = ev.y
+                fingerLastX = ev.x
+                fingerLastY = ev.y
                 fingerMoved = false
                 twoFingers = false
-                px = rx.coerceIn(0f, 1f)
-                py = ry.coerceIn(0f, 1f)
+                if (!touchpad) {
+                    px = rx.coerceIn(0f, 1f)
+                    py = ry.coerceIn(0f, 1f)
+                }
                 send("""{"t":"m","x":$px,"y":$py}""")
                 fingerDragging = now - lastTapAt < 350
                 if (fingerDragging) send("""{"t":"b","b":0,"d":true,"x":$px,"y":$py}""")
+                else ui.postDelayed(longPress, 550)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
+                ui.removeCallbacks(longPress)
                 twoFingers = true
+                twoGesture = 0
                 val (x, y) = centre()
+                twoStartX = x
+                twoStartY = y
+                twoStartSpan = span()
                 scrollX = x
                 scrollY = y
             }
@@ -1293,33 +1595,170 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
                 if (twoFingers) {
                     if (ev.pointerCount >= 2) {
                         val (x, y) = centre()
-                        val density = resources.displayMetrics.density
-                        val dx = (x - scrollX) / density * 2
-                        val dy = (y - scrollY) / density * 2
+                        if (twoGesture == 0) {
+                            // Fingers moving apart or together zoom; fingers moving side by side scroll.
+                            // Only the picture on the phone itself can be zoomed.
+                            if (box === videoBox && Math.abs(span() - twoStartSpan) > dp(24)) {
+                                twoGesture = 2
+                                twoStartSpan = span()
+                                zoomStart = zoom
+                            } else if (Math.hypot((x - twoStartX).toDouble(), (y - twoStartY).toDouble()) > dp(10)) twoGesture = 1
+                        }
+                        if (twoGesture == 1) {
+                            val density = resources.displayMetrics.density
+                            val dx = (x - scrollX) / density * 2
+                            val dy = (y - scrollY) / density * 2
+                            if (dx != 0f || dy != 0f) send("""{"t":"s","dx":$dx,"dy":$dy}""")
+                        } else if (twoGesture == 2) {
+                            zoomAround(scrollX, scrollY, zoomStart * span() / twoStartSpan, x - scrollX, y - scrollY)
+                        }
                         scrollX = x
                         scrollY = y
-                        if (dx != 0f || dy != 0f) send("""{"t":"s","dx":$dx,"dy":$dy}""")
                     }
                 } else {
-                    if (Math.hypot((ev.x - fingerDownX).toDouble(), (ev.y - fingerDownY).toDouble()) > dp(8)) fingerMoved = true
-                    px = rx.coerceIn(0f, 1f)
-                    py = ry.coerceIn(0f, 1f)
-                    send("""{"t":"m","x":$px,"y":$py}""")
+                    if (Math.hypot((ev.x - fingerDownX).toDouble(), (ev.y - fingerDownY).toDouble()) > dp(8)) {
+                        if (!fingerMoved) {
+                            // The touchpad does not jump by the distance it took to tell a slide from a tap.
+                            fingerLastX = ev.x
+                            fingerLastY = ev.y
+                        }
+                        fingerMoved = true
+                        ui.removeCallbacks(longPress)
+                    }
+                    if (touchpad) {
+                        if (fingerMoved || fingerDragging) {
+                            val v = video ?: return true
+                            px = (px + (ev.x - fingerLastX) * PAD_SPEED / (v.width * v.scaleX)).coerceIn(0f, 1f)
+                            py = (py + (ev.y - fingerLastY) * PAD_SPEED / (v.height * v.scaleY)).coerceIn(0f, 1f)
+                            fingerLastX = ev.x
+                            fingerLastY = ev.y
+                            send("""{"t":"m","x":$px,"y":$py}""")
+                            if (box === videoBox) followPointer()
+                        }
+                    } else {
+                        px = rx.coerceIn(0f, 1f)
+                        py = ry.coerceIn(0f, 1f)
+                        send("""{"t":"m","x":$px,"y":$py}""")
+                    }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                ui.removeCallbacks(longPress)
+                val quick = ev.actionMasked == MotionEvent.ACTION_UP && !fingerMoved && now - fingerDownAt < 350
                 if (fingerDragging) {
                     fingerDragging = false
                     send("""{"t":"b","b":0,"d":false,"x":$px,"y":$py}""")
-                } else if (ev.actionMasked == MotionEvent.ACTION_UP && !twoFingers && !fingerMoved && now - fingerDownAt < 350) {
-                    send("""{"t":"b","b":0,"d":true,"x":$px,"y":$py}""")
-                    send("""{"t":"b","b":0,"d":false,"x":$px,"y":$py}""")
+                } else if (quick && twoFingers && twoGesture == 0) {
+                    click(1)
+                } else if (quick && !twoFingers) {
+                    click(0)
                     lastTapAt = now
                 }
                 twoFingers = false
             }
         }
         return true
+    }
+
+    // ---- the phone's own keyboard -------------------------------------------
+
+    /**
+     * What the phone's keyboard types into. It is never seen; it only gives
+     * the keyboard something to be attached to, and passes on what is typed.
+     */
+    private inner class KeyInput(c: Context) : View(c) {
+        init {
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+        override fun onCheckIsTextEditor() = true
+        override fun onCreateInputConnection(out: EditorInfo): InputConnection {
+            // No suggestions and no word being built: each letter goes to the computer as it is typed.
+            out.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            out.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+            return object : BaseInputConnection(this, false) {
+                private var building = "" // a word the keyboard insists on composing, already typed on the computer
+
+                /** Makes the computer's text end in [text] where it ended in [building]. */
+                private fun retype(text: String) {
+                    var same = 0
+                    while (same < building.length && same < text.length && building[same] == text[same]) same++
+                    repeat(building.codePointCount(same, building.length)) { tapKey(KeyEvent.KEYCODE_DEL) }
+                    typeText(text.substring(same))
+                }
+                override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
+                    retype(text.toString())
+                    building = text.toString()
+                    return true
+                }
+                override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
+                    retype(text.toString())
+                    building = ""
+                    return true
+                }
+                override fun finishComposingText(): Boolean {
+                    building = ""
+                    return true
+                }
+                override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                    repeat(beforeLength) { tapKey(KeyEvent.KEYCODE_DEL) }
+                    repeat(afterLength) { tapKey(KeyEvent.KEYCODE_FORWARD_DEL) }
+                    return true
+                }
+                override fun sendKeyEvent(event: KeyEvent): Boolean {
+                    // Backspace, Enter and whatever else the keyboard sends as a key.
+                    if (event.action == KeyEvent.ACTION_DOWN) tapKey(event.keyCode, event.metaState)
+                    return true
+                }
+            }
+        }
+    }
+
+    private fun showKeys(on: Boolean) {
+        val keyboard = getSystemService(InputMethodManager::class.java)
+        if (on) {
+            keyInput.requestFocus()
+            keyboard.showSoftInput(keyInput, 0)
+        } else {
+            keyboard.hideSoftInputFromWindow(root.windowToken, 0)
+            root.requestFocus()
+        }
+    }
+
+    private fun toggleSticky(bits: Int) {
+        sticky = sticky xor bits
+        for ((bit, key) in stickyKeys) key.setTextColor(if (sticky and bit != 0) Ui.ACCENT else Ui.TEXT)
+    }
+
+    private fun clearSticky() {
+        if (sticky != 0) toggleSticky(sticky)
+    }
+
+    /** A key pressed and let go, with the modifiers waiting in the key row held around it. */
+    private fun tapKey(code: Int, meta: Int = 0) {
+        val held = STICKY.filter { sticky and it.second != 0 }
+        val all = meta or sticky
+        for ((key, _) in held) send("""{"t":"k","c":$key,"d":true,"m":$all}""")
+        send("""{"t":"k","c":$code,"d":true,"m":$all}""")
+        send("""{"t":"k","c":$code,"d":false,"m":$all}""")
+        for ((key, _) in held.reversed()) send("""{"t":"k","c":$key,"d":false,"m":0}""")
+        ui.post { clearSticky() }
+    }
+
+    /** Text from the phone's keyboard. With a modifier waiting it is a shortcut, so it goes as keys. */
+    private fun typeText(text: String) {
+        if (text.isEmpty()) return
+        if (sticky == 0 && '\n' !in text) {
+            send("""{"t":"u","s":${JSONObject.quote(text)}}""")
+            return
+        }
+        val keys = android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD)
+        for (ch in text) {
+            if (ch == '\n') { tapKey(KeyEvent.KEYCODE_ENTER); continue }
+            val down = if (sticky != 0) keys.getEvents(charArrayOf(ch))?.lastOrNull { it.action == KeyEvent.ACTION_DOWN } else null
+            if (down != null) tapKey(down.keyCode, down.metaState)
+            else send("""{"t":"u","s":${JSONObject.quote(ch.toString())}}""")
+        }
     }
 
     // ---- keyboard ---------------------------------------------------------
@@ -1432,6 +1871,14 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
         private const val HOST_PORT = 47800L
         private const val EDGE_PUSH_COUNTS = 150f // how much further the mouse must be pushed at a side edge to change screen
         private const val SCROLL_PIXELS = 40f
+        private const val MAX_ZOOM = 6f
+        private const val PAD_SPEED = 1.3f // how far the pointer goes for a finger's travel on the touchpad
+        // The key row's modifiers: the key to hold, and its bits in a key's meta state.
+        private val STICKY = listOf(
+            KeyEvent.KEYCODE_CTRL_LEFT to (KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON),
+            KeyEvent.KEYCODE_ALT_LEFT to (KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON),
+            KeyEvent.KEYCODE_META_LEFT to (KeyEvent.META_META_ON or KeyEvent.META_META_LEFT_ON),
+        )
         private const val MATCH = FrameLayout.LayoutParams.MATCH_PARENT
         private const val WRAP = FrameLayout.LayoutParams.WRAP_CONTENT
         private val MODIFIERS = setOf(
