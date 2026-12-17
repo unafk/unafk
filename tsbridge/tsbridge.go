@@ -37,6 +37,9 @@ type Device struct {
 	// Path is "direct", "relay" or "" (no traffic yet, so not known).
 	Path  string `json:"path"`
 	Relay string `json:"relay"`
+	// SSH is true when Tailscale SSH is on there (the peer publishes SSH
+	// host keys).
+	SSH bool `json:"ssh"`
 }
 
 // Status is the snapshot the UI polls.
@@ -75,6 +78,7 @@ func Start(dataDir, hostname string) error {
 		return err
 	}
 	srv = s
+	dataDirPath = dataDir
 	return nil
 }
 
@@ -120,7 +124,7 @@ func status() Status {
 		res.Self = &d
 	}
 	for _, p := range st.Peer {
-		d := Device{Name: p.HostName, DNS: trimDot(p.DNSName), OS: p.OS, Online: p.Online, Relay: p.Relay}
+		d := Device{Name: p.HostName, DNS: trimDot(p.DNSName), OS: p.OS, Online: p.Online, Relay: p.Relay, SSH: len(p.SSH_HostKeys) > 0}
 		if len(p.TailscaleIPs) > 0 {
 			d.IP = p.TailscaleIPs[0].String()
 		}
@@ -166,6 +170,7 @@ func Stop() {
 	defer mu.Unlock()
 	if srv != nil {
 		closeAllTunnels()
+		closeAllSSH()
 		srv.Close()
 		srv = nil
 	}

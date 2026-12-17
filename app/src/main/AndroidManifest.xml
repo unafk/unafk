@@ -53,6 +53,19 @@
                 android:minWidth="640dp"
                 android:minHeight="420dp" />
         </activity>
+        <!-- The terminal (shared/TerminalActivity.kt): not recreated on a change, which would drop the connection. -->
+        <activity
+            android:name=".TerminalActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation">
+            <layout
+                android:defaultWidth="1200dp"
+                android:defaultHeight="800dp"
+                android:minWidth="480dp"
+                android:minHeight="320dp" />
+        </activity>
         <activity
             android:name=".WorkspaceActivity"
             android:exported="true"

@@ -67,6 +67,9 @@ Not affiliated with Meta or Tailscale.
 ## What it does
 
 - Lists the computers on your tailnet that run the host; pick one to open it.
+- Opens a terminal on any computer of your tailnet that takes SSH, with or
+  without the host: in a window on the phone or the headset, or as a panel in
+  the headset's workspace. See [Terminal](#terminal).
 - Streams the screen as hardware-encoded H.264, up to 1440p at 60 frames per
   second on a direct connection.
 - Sends mouse, scroll and keyboard. On the phone: an attached keyboard and
@@ -132,7 +135,8 @@ updates itself.
 | `host/capture/` | `unafk-capture`, the macOS helper the host starts per session: ScreenCaptureKit capture, VideoToolbox encoding, system audio. |
 | `android/` | The phone app. Kotlin, plain Android views. |
 | `app/` | The Meta Quest headset app. Kotlin: 2D windows that Horizon OS places, and an immersive workspace built on Meta Spatial SDK. |
-| `shared/` | Code both apps use: Tailscale sign-in, the device list, the stream, sound and self-update. |
+| `shared/` | Code both apps use: Tailscale sign-in, the device list, the stream, sound, self-update and the SSH terminal window. |
+| `terminal/` | The terminal view: Termux's terminal emulator and view (Apache-2.0, vendored), fed from an SSH connection. |
 | `apple/` | The Mac client, in Swift. Also the testbench for the hosts: its binary streams without a window and logs timings. |
 | `tsbridge/` | Go library that runs a Tailscale node inside the apps (`tsnet`). Built into `app/libs/tsbridge.aar` with gomobile. |
 | `scripts/` | Build scripts. |
@@ -203,6 +207,23 @@ display captures as black and then locks. **Keep awake** in the host's menu
 turns that off. The Linux host keeps the screen from blanking and locking only
 while someone is connected.
 
+### Terminal
+
+Computers that answer SSH show up in the list too: **host installed** opens
+the screen and, when SSH answers as well, has a **Terminal** button; **terminal
+only** opens a terminal. The SSH connection runs inside the app over its own
+Tailscale node. Signing in is tried in this order:
+
+1. Tailscale SSH, when the tailnet's SSH rules allow it. If the rule asks you
+   to confirm, the terminal shows Tailscale's sign-in link.
+2. A key the app makes on the device (ed25519). **Public key** in the terminal
+   shows it; add that line to `~/.ssh/authorized_keys` on the computer.
+3. A password, asked each time and never stored.
+
+The user name is asked the first time for each computer and remembered.
+Computers without Tailscale SSH are trusted the first time they are seen; if
+one answers with a different key later, the app says so and asks first.
+
 ## Protocol
 
 Everything goes over TCP port 47800 on the host's Tailscale address. The first
@@ -237,6 +258,8 @@ Older hosts ignore fields they do not know, and clients check what came back.
   the tailnet are refused.
 - Traffic is encrypted by Tailscale (WireGuard). The protocol itself adds no
   encryption or authentication of its own.
+- The terminal's SSH key is kept in the app's private storage, encrypted with
+  a key in the Android Keystore that cannot be copied off the device.
 - Anyone who can use one of your signed-in devices can control the computer,
   including while it is unlocked and unattended. The frame on the Mac's screen
   shows that it is happening; it does not prevent it. The Linux host shows no
