@@ -742,7 +742,7 @@ class StreamActivity : Activity(), DisplayManager.DisplayListener {
             tries >= 3 -> Ui.Notice(Ui.Tone.BAD, R.drawable.ic_plug_zap, "Host not responding", "Is unafk host running on $name?")
             tries >= 1 -> Ui.Notice(Ui.Tone.INFO, R.drawable.ic_refresh_cw, "Reconnecting to $name", "Try $tries. It keeps trying until you leave.")
             s != null && picture && !s.screenOk ->
-                Ui.Notice(Ui.Tone.BAD, R.drawable.ic_monitor_x, "Screen recording is off", "Showing a test pattern. Allow it on the Mac: Privacy → Screen Recording.")
+                Ui.Notice(Ui.Tone.BAD, R.drawable.ic_monitor_x, "Screen capture is off", "Showing a test pattern. " + (s.screenWhy ?: ScreenStream.NO_SCREEN_OLD_HOST))
             s != null && picture && !s.controlOk ->
                 Ui.Notice(Ui.Tone.BAD, R.drawable.ic_mouse_pointer_ban, "Input is off", "Mouse and keyboard do nothing. Allow it on the Mac: Privacy → Accessibility.")
             s != null && picture && ownPointer && s.pointerInPicture ->

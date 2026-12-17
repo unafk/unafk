@@ -152,7 +152,10 @@ type header struct {
 	H       int    `json:"h"`
 	FPS     int    `json:"fps"`
 	Display uint32 `json:"display"`
-	Screen  bool   `json:"screen"`  // false: macOS Screen Recording permission missing
+	// Screen is false when the picture is a test pattern because the screen
+	// could not be captured; Why then says why, in words a viewer can show.
+	Screen  bool   `json:"screen"`
+	Why     string `json:"why,omitempty"`
 	Control bool   `json:"control"` // false: macOS Accessibility permission missing
 	// NoPointer is true when the pointer was left out of the picture as the
 	// viewer asked. A host too old to do that never says so.
@@ -170,6 +173,25 @@ type event struct {
 	DY float64 `json:"dy"`
 	C  int     `json:"c"`
 	M  int     `json:"m"`
+}
+
+// captureError is a reason screen capture cannot start, worded for the
+// viewer, who shows it over the test pattern.
+type captureError string
+
+func (e captureError) Error() string { return string(e) }
+
+// whyNoCapture turns videoCommand's error into words a viewer can show.
+func whyNoCapture(err error) string {
+	var ce captureError
+	if errors.As(err, &ce) {
+		return string(ce)
+	}
+	var ee *exec.Error
+	if errors.As(err, &ee) && errors.Is(ee.Err, exec.ErrNotFound) {
+		return filepath.Base(ee.Name) + " is not installed on this computer, so its screen cannot be captured."
+	}
+	return "Screen capture could not start: " + err.Error()
 }
 
 // One viewer per display: a new session for a display ends its previous one.
@@ -305,14 +327,24 @@ func serve(conn net.Conn, who string) {
 		cmd    *exec.Cmd
 		video  io.ReadCloser
 		screen bool
+		why    string
 		n0     int
 	)
 	first := make([]byte, 64<<10)
 	withCursor := h.Cursor == nil || *h.Cursor
-	if bin, args, err := videoCommand(outW, outH, h.FPS, h.Kbps, disp, withCursor); err == nil && canSeeScreen() {
+	bin, args, err := videoCommand(outW, outH, h.FPS, h.Kbps, disp, withCursor)
+	switch {
+	case err != nil:
+		why = whyNoCapture(err)
+		log.Printf("display %d: %v; sending the test pattern", disp.ID, err)
+	case !canSeeScreen():
+		why = noScreenAccess
+		log.Printf("display %d: no screen access; sending the test pattern", disp.ID)
+	default:
 		cmd, video, err = run(bin, args...)
 		if err != nil {
-			log.Printf("%s: %v", bin, err)
+			why = fmt.Sprintf("The screen capture program (%s) could not start.", filepath.Base(bin))
+			log.Printf("%s: %v; sending the test pattern", bin, err)
 		} else {
 			got := make(chan int, 1)
 			go func(r io.Reader) {
@@ -324,6 +356,7 @@ func serve(conn net.Conn, who string) {
 			case <-time.After(4 * time.Second):
 			}
 			if screen = n0 > 0; !screen {
+				why = fmt.Sprintf("The screen capture program (%s) sent no picture. The host's log says more.", filepath.Base(bin))
 				log.Printf("%s produced no video; sending the test pattern", filepath.Base(bin))
 				cmd.Process.Kill()
 				cmd.Wait()
@@ -348,7 +381,7 @@ func serve(conn net.Conn, who string) {
 	}
 	defer cmd.Wait()
 
-	hdr, _ := json.Marshal(header{Display: disp.ID, W: outW, H: outH, FPS: h.FPS, Screen: screen, Control: canControl(), NoPointer: screen && !withCursor})
+	hdr, _ := json.Marshal(header{Display: disp.ID, W: outW, H: outH, FPS: h.FPS, Screen: screen, Why: why, Control: canControl(), NoPointer: screen && !withCursor})
 	if _, err := conn.Write(append(hdr, '\n')); err != nil {
 		return
 	}

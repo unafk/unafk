@@ -43,7 +43,7 @@ scripts/publish-app.sh                       # offers both APKs through the host
 - Published APKs live in `~/Library/Application Support/unafk/` on a Mac and `~/.local/share/unafk/` on Linux (`unafk-quest.apk`, `unafk-android.apk`). Each app's **Update app** button fetches from any reachable host.
 - A library module cannot embed a local AAR: `:shared` uses `compileOnly` for `tsbridge.aar`, each app uses `implementation`.
 - Bump `versionCode`/`versionName` in the app's `build.gradle.kts` with each build that goes to a device; the version is shown on the device list.
-- Linux host: `scripts/install-host-linux.sh` builds `~/.local/bin/unafk-host` and runs it as the systemd user service `unafk-host` (logs: `journalctl --user -u unafk-host`). It needs `gpu-screen-recorder` (video; KMS, so physical monitors only), `wf-recorder` (virtual screens, optional), `parec` (sound), `wtype` (text) and write access to `/dev/uinput`. Settings are in `~/.config/unafk/host.json`.
+- Linux host: `scripts/install-host-linux.sh` builds `~/.local/bin/unafk-host` and runs it as the systemd user service `unafk-host` (logs: `journalctl --user -u unafk-host`). It needs `gpu-screen-recorder` (video; KMS, so physical monitors only: it has no screencopy capture, so it cannot record headless outputs), `wf-recorder` (virtual screens, optional; without it they show a test pattern), `parec` (sound), `wtype` (text) and write access to `/dev/uinput`. Settings are in `~/.config/unafk/host.json`.
 - App logs: `adb logcat -s GoLog unafk`.
 
 ## Checking a change
@@ -151,7 +151,7 @@ session, so the user sees what happens and there is still one viewer.
 
 The first JSON line of a connection decides what it is.
 
-- **Video:** `{"h","fps","kbps","display","cursor"}` → one header line `{"w","h","fps","display","screen","control","nopointer"}`, then H.264 Annex B. `cursor:false` leaves the pointer out of the picture; the header says `nopointer:true` when it did.
+- **Video:** `{"h","fps","kbps","display","cursor"}` → one header line `{"w","h","fps","display","screen","why","control","nopointer"}`, then H.264 Annex B. `cursor:false` leaves the pointer out of the picture; the header says `nopointer:true` when it did. `screen:false` means the picture is a test pattern because the screen could not be captured; `why` then says why in words the app shows as is (a missing program, no Screen Recording permission, a capture program that sent nothing). Older hosts send no `why`, and may be a Mac or Linux.
 - **Input**, as lines on the same connection: `{"t":"m","x","y"}` move, `b` button, `s` scroll, `k` key, `u` text. `x`,`y` are 0–1 across the streamed display; outside that range is allowed during a drag.
 - **Sound:** `{"audio":true}` → 48 kHz stereo 16-bit PCM.
 - **Screens:** `{"cmd":"displays"|"add"|"remove"|"main", ...}` → `{"displays":[{id,name,w,h,main,virtual,x,y,pw,ph}]}`. `add` creates a virtual screen of `w`×`h`. With `"take":true` the Mac's own screens are set to show it, which moves the desktop and every window onto it; the new screen then has `seen:true` and the real screens leave the list until it is removed. `x,y,pw,ph` are the arrangement in points.

@@ -46,6 +46,9 @@ func helper() (string, error) {
 	return filepath.Join(filepath.Dir(exe), "unafk-capture"), nil
 }
 
+// noScreenAccess is what a viewer is told when canSeeScreen is false.
+const noScreenAccess = "Screen Recording is off for unafk-host. Allow it on the Mac in System Settings → Privacy & Security → Screen Recording."
+
 // videoCommand runs the unafk-capture helper next to this binary
 // (ScreenCaptureKit + VideoToolbox).
 func videoCommand(w, h, fps, kbps int, d display, cursor bool) (string, []string, error) {

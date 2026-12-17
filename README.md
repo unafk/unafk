@@ -270,6 +270,7 @@ Older hosts ignore fields they do not know, and clients check what came back.
   frame around the screen and no way to end a session from the computer
   except stopping the service. It captures physical monitors through KMS;
   virtual screens need `wf-recorder` and are streamed without the pointer.
+  Without it, an added screen shows a test pattern and the app says why.
 - The only automated tests are the host updater's (`cd host && go test .`).
 - On the Mac, virtual screens use `CGVirtualDisplay`, a macOS class Apple does not
   document. It may stop working in a future macOS release. Virtual screens

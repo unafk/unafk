@@ -42,6 +42,9 @@ class ScreenStream(
     /** False while the host cannot record its screen and sends a test pattern instead. */
     @Volatile var screenOk = true
         private set
+    /** Why the host sends a test pattern instead of the screen, in words to show; null if it did not say. */
+    @Volatile var screenWhy: String? = null
+        private set
     /** False while the host may not control its computer: the picture works, mouse and keyboard do nothing. */
     @Volatile var controlOk = true
         private set
@@ -126,14 +129,14 @@ class ScreenStream(
             videoH = header.getInt("h")
             pointerInPicture = !header.optBoolean("nopointer")
             screenOk = header.optBoolean("screen")
+            screenWhy = header.optString("why").ifBlank { null }
             controlOk = header.optBoolean("control")
             Log.i(TAG, "stream header: $header")
             onSize(videoW, videoH)
             say(
                 when {
                     !header.optBoolean("screen") ->
-                        "Showing a test pattern: allow Screen Recording for unafk-host " +
-                            "in that Mac's System Settings → Privacy & Security."
+                        "Showing a test pattern: " + (screenWhy ?: NO_SCREEN_OLD_HOST)
                     !header.optBoolean("control") ->
                         "View only: allow Accessibility for unafk-host on that Mac to control it."
                     else -> null
@@ -298,6 +301,13 @@ class ScreenStream(
     companion object {
         private const val TAG = "unafk"
         private const val REQUEST_FPS = 60
+
+        /**
+         * Why a host too old to say so sends a test pattern. It can be a Mac or
+         * Linux host, so this names the Mac cause without assuming it.
+         */
+        const val NO_SCREEN_OLD_HOST = "The computer could not capture its screen. " +
+            "On a Mac, allow Screen Recording for unafk-host in System Settings → Privacy & Security."
 
         fun readLine(input: InputStream): String {
             val line = ByteArrayOutputStream()

@@ -101,6 +101,9 @@ func notify(title, body string) {
 	exec.Command("notify-send", "-a", "unafk", title, body).Start()
 }
 
+// noScreenAccess is what a viewer is told when canSeeScreen is false.
+const noScreenAccess = "gpu-screen-recorder is not installed on this computer, so its screen cannot be captured."
+
 func canSeeScreen() bool { _, err := exec.LookPath("gpu-screen-recorder"); return err == nil }
 
 func canControl() bool { return inputReady() }
@@ -109,6 +112,9 @@ func askForPermissions() {
 	if !canSeeScreen() {
 		log.Printf("screen capture needs gpu-screen-recorder (pacman -S gpu-screen-recorder)")
 	}
+	if _, err := exec.LookPath("wf-recorder"); err != nil {
+		log.Printf("added (virtual) screens need wf-recorder (pacman -S wf-recorder); without it they show a test pattern")
+	}
 	if !canControl() {
 		log.Printf("input needs write access to /dev/uinput (add yourself to the input group, or a udev uaccess rule)")
 	}
@@ -116,11 +122,17 @@ func askForPermissions() {
 
 // videoCommand captures one Hyprland output with gpu-screen-recorder, which
 // encodes on the GPU (VA-API or NVENC) and writes raw H.264 to stdout.
-// gpu-screen-recorder captures through KMS and so cannot see virtual
-// (headless) outputs; those go through wf-recorder instead, if installed.
+// gpu-screen-recorder captures through KMS, which has only the outputs with a
+// connector: it cannot see virtual (headless) outputs, and it has no
+// Wayland screencopy capture (only the portal, which asks the person at the
+// computer to pick a screen). Virtual outputs therefore go through
+// wf-recorder, if installed.
 func videoCommand(w, h, fps, kbps int, d display, cursor bool) (string, []string, error) {
 	if d.Virtual {
 		bin, err := exec.LookPath("wf-recorder")
+		if err != nil {
+			return "", nil, captureError("Added screens need wf-recorder, which is not installed on this computer.")
+		}
 		return bin, []string{
 			// -D: a frame at every refresh, not only when the picture changes. A
 			// virtual screen that nobody has drawn on yet is still, and without
@@ -130,7 +142,7 @@ func videoCommand(w, h, fps, kbps int, d display, cursor bool) (string, []string
 			"-F", fmt.Sprintf("scale_vaapi=w=%d:h=%d:format=nv12", w, h),
 			"-p", fmt.Sprintf("b=%dk", kbps), "-p", "rc_mode=CBR", "-p", "bf=0",
 			"-p", fmt.Sprintf("g=%d", fps*2), "-m", "h264", "-f", "pipe:1",
-		}, err // wf-recorder always leaves the pointer out
+		}, nil // wf-recorder always leaves the pointer out
 	}
 	bin, err := exec.LookPath("gpu-screen-recorder")
 	if err != nil {
