@@ -205,6 +205,10 @@ impl Window {
             model.connect(address, screen);
         }
         let link = Link::new(model.clone());
+        // Access is off at every start: a link file from a copy of the app
+        // that was killed must not stay behind.
+        link.stop();
+        assistant_glue::remove_link_file_when_killed();
         Window { model, link, applied: Access::Off, local: Local::default(), size: egui::Vec2::ZERO }
     }
 }

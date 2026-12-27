@@ -10,6 +10,34 @@ use unafk_core::mcp::{add_command, setup_json};
 
 use super::model::Model;
 
+/// The link file exists only while access is on. Closing the window removes
+/// it; this does the same when the program is told to end from outside.
+#[cfg(unix)]
+pub fn remove_link_file_when_killed() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::sync::OnceLock;
+
+    static FILE: OnceLock<CString> = OnceLock::new();
+    // Only what may be called from a signal handler: unlink and _exit.
+    extern "C" fn ended(_: libc::c_int) {
+        if let Some(f) = FILE.get() {
+            unsafe { libc::unlink(f.as_ptr()) };
+        }
+        unsafe { libc::_exit(0) };
+    }
+    let Ok(file) = CString::new(unafk_core::assistant::link_file().as_os_str().as_bytes()) else { return };
+    if FILE.set(file).is_ok() {
+        let handler = ended as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            unsafe { libc::signal(signal, handler) };
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn remove_link_file_when_killed() {}
+
 /// This program, which is also the MCP server.
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("unafk"))
