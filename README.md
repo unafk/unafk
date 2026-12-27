@@ -215,8 +215,8 @@ is ad-hoc signed instead.
 ## Using it
 
 1. Open **unafk** on the phone or in the Meta Quest headset (under Unknown Sources).
-2. The first time, sign in to Tailscale: scan the QR code or open the link in
-   a browser, and approve the device.
+2. The first time, sign in to Tailscale: press **Open in browser**, or scan
+   the QR code or type the link on another device, and approve the device.
 3. Pick a computer from the list.
 
 While the host runs on a Mac it keeps the display awake, because a sleeping

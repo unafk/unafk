@@ -50,9 +50,6 @@ abstract class DevicesActivity : Activity() {
     /** What the text calls this device. */
     protected open val deviceWord: String get() = "headset"
 
-    /** Whether the sign-in page can be opened on this device itself, instead of scanning the code from another. */
-    protected open val canOpenSignIn: Boolean get() = false
-
     /** Extra buttons shown above the list once signed in. */
     protected open fun extraButtons(): List<Button> = emptyList()
 
@@ -97,6 +94,9 @@ abstract class DevicesActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     @Volatile private var running = false
 
+    /** The one thread that polls the bridge. A thread that is no longer this one stops. */
+    @Volatile private var poller: Thread? = null
+
     private lateinit var signInPage: LinearLayout
     private lateinit var listPage: LinearLayout
     private lateinit var netLine: TextView
@@ -112,6 +112,7 @@ abstract class DevicesActivity : Activity() {
     private lateinit var footer: LinearLayout
     private lateinit var qr: ImageView
     private lateinit var link: TextView
+    private lateinit var noBrowser: TextView
     private val extras = mutableListOf<Button>()
     private var shownAuthUrl = ""
     private var shownDevices = ""
@@ -311,7 +312,10 @@ abstract class DevicesActivity : Activity() {
     override fun onStart() {
         super.onStart()
         running = true
-        thread(name = "tsbridge-poll") {
+        // A stop and a start in quick succession must not leave two of these.
+        poller?.interrupt()
+        poller = thread(name = "tsbridge-poll", start = false) {
+            fun mine() = running && poller === Thread.currentThread()
             try {
                 Tsbridge.start(File(filesDir, "tailscale").absolutePath, deviceName())
             } catch (e: Exception) {
@@ -326,8 +330,9 @@ abstract class DevicesActivity : Activity() {
             // Developer shortcut: `am start -n dev.unafk/.MainActivity --es stream <ip>`
             var autoStream = intent.getStringExtra("stream")
             var last = ""
-            while (running) {
+            while (mine()) {
                 val raw = Tsbridge.statusJSON()
+                if (!mine()) break
                 val status = JSONObject(raw)
                 val summary = "state=${status.optString("state")} authUrl=${status.optString("authUrl").isNotEmpty()} " +
                     "devices=${status.optJSONArray("devices")?.length()} error=${status.optString("error")}"
@@ -339,14 +344,17 @@ abstract class DevicesActivity : Activity() {
                     intent.removeExtra("stream")
                     ui.post { openDevice(ip, ip, listOf(ip to ip)) }
                 }
-                Thread.sleep(1500)
+                try { Thread.sleep(1500) } catch (e: InterruptedException) { break }
             }
-        }
+        }.also { it.start() }
     }
 
     override fun onStop() {
         super.onStop()
+        // Only the polling stops. Tailscale keeps running in the app, so a
+        // sign-in approved in the browser is there when this comes back.
         running = false
+        poller?.interrupt()
     }
 
     private fun deviceName(): String {
@@ -375,6 +383,7 @@ abstract class DevicesActivity : Activity() {
             if (authUrl != shownAuthUrl) {
                 qr.setImageBitmap(qrBitmap(authUrl))
                 link.text = authUrl.removePrefix("https://")
+                noBrowser.visibility = View.GONE
                 shownAuthUrl = authUrl
             }
             return
@@ -509,10 +518,15 @@ abstract class DevicesActivity : Activity() {
     private fun buildLayout(): View {
         // ---- sign in ----
         qr = ImageView(this)
-        link = Ui.label(this, "", 13f, Ui.MUTED, caps = false).apply {
-            // Selectable so the sign-in link can be copied.
+        // Large and selectable: it can be copied, or typed on another device.
+        link = Ui.label(this, "", 16f, Ui.TEXT, caps = false).apply {
             setTextIsSelectable(true)
             gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.3f)
+        }
+        noBrowser = Ui.text(this, "No browser opened. Type the link below on another device.", 14f, Ui.WARN).apply {
+            visibility = View.GONE
+            setLineSpacing(0f, 1.3f)
         }
         signInPage = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -522,10 +536,25 @@ abstract class DevicesActivity : Activity() {
             addView(Ui.text(context, "Join your Tailscale network", 30f, Ui.TEXT, 500), lp(top = 10))
             addView(Ui.text(
                 context,
-                (if (canOpenSignIn) "Sign in on any device." else "Scan the code with your phone and sign in there.") +
+                "Sign in here in the browser, or on another device with the code or the link." +
                     " This screen moves on by itself once the $deviceWord is approved.",
                 15f, Ui.MUTED,
             ).apply { setLineSpacing(0f, 1.3f) }, lp(top = 10))
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                background = Ui.pressable(context, Ui.ACCENT, 0xFFFF7A45.toInt())
+                isClickable = true
+                addView(Ui.text(context, "Open in browser", 16f, QR_INK, 600))
+                addView(Ui.icon(context, R.drawable.ic_arrow_up_right, QR_INK, 18f).apply {
+                    (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
+                })
+                setOnClickListener {
+                    val opened = runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(shownAuthUrl))) }
+                    opened.exceptionOrNull()?.let { Log.w(TAG, "no browser for the sign-in link", it) }
+                    noBrowser.visibility = if (opened.isSuccess) View.GONE else View.VISIBLE
+                }
+            }, LinearLayout.LayoutParams(Ui.MATCH, dp(56)).apply { topMargin = dp(32) })
+            addView(noBrowser, lp(top = 12))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -537,19 +566,7 @@ abstract class DevicesActivity : Activity() {
                     addView(qr, FrameLayout.LayoutParams(dp(180), dp(180)))
                 })
                 addView(link, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = dp(16) })
-            }, lp(top = 32))
-            if (canOpenSignIn) addView(LinearLayout(context).apply {
-                gravity = Gravity.CENTER
-                background = Ui.pressable(context, Ui.ACCENT, 0xFFFF7A45.toInt())
-                isClickable = true
-                addView(Ui.text(context, "Open in browser", 16f, QR_INK, 600))
-                addView(Ui.icon(context, R.drawable.ic_arrow_up_right, QR_INK, 18f).apply {
-                    (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
-                })
-                setOnClickListener {
-                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(shownAuthUrl))) }
-                }
-            }, LinearLayout.LayoutParams(Ui.MATCH, dp(56)).apply { topMargin = dp(32) })
+            }, lp(top = 24))
             addView(LinearLayout(context).apply {
                 gravity = Gravity.CENTER
                 addView(View(context).apply { setBackgroundColor(Ui.WARN) }, LinearLayout.LayoutParams(dp(8), dp(8)))
