@@ -269,3 +269,60 @@ func TestNextBitrate(t *testing.T) {
 		}
 	}
 }
+
+func TestCaptureCommand(t *testing.T) {
+	for _, c := range []struct {
+		kbps int
+		key  bool
+		want string
+	}{
+		{0, true, "keyframe\n"},
+		{6000, false, "bitrate 6000\n"},
+		{6000, true, "bitrate 6000\nkeyframe\n"}, // the keyframe is made at the new bitrate
+	} {
+		if got := captureCommand(c.kbps, c.key); got != c.want {
+			t.Errorf("captureCommand(%d, %v) = %q, want %q", c.kbps, c.key, got, c.want)
+		}
+	}
+}
+
+// A capture program that takes commands: late frames get a keyframe and a
+// lower bitrate at once, a keyframe that does not come is asked for again,
+// and the bitrate goes back up after a quiet while.
+func TestSenderTunes(t *testing.T) {
+	type ask struct {
+		kbps int
+		key  bool
+	}
+	var asks []ask
+	t0 := time.Unix(1000, 0)
+	s := &sender{
+		label: "test", q: newFrameQueue(lateLimit, 1),
+		asked: 20000, floor: 2000, running: 20000, raiseAfter: raiseAfterMin,
+		samples: []rateSample{{at: t0}},
+		tune:    func(kbps int, key bool) error { asks = append(asks, ask{kbps, key}); return nil },
+	}
+	next := func(d time.Duration, st queueState, want ...ask) {
+		t.Helper()
+		asks = nil
+		s.step(t0.Add(d), st)
+		if len(asks) != len(want) || (len(want) == 1 && asks[0] != want[0]) {
+			t.Fatalf("at %v: asked %+v, want %+v", d, asks, want)
+		}
+	}
+	next(time.Second, queueState{})
+	// Frames were dropped while the connection carried next to nothing.
+	next(2*time.Second, queueState{events: 1, dropping: true}, ask{7000, true})
+	if s.running != 7000 {
+		t.Fatalf("running %d", s.running)
+	}
+	// Again soon after: a keyframe, but the bitrate has only just come down.
+	next(2600*time.Millisecond, queueState{events: 2, dropping: true}, ask{0, true})
+	next(3*time.Second, queueState{events: 2, dropping: true, waiting: true})
+	next(3700*time.Millisecond, queueState{events: 2, dropping: true, waiting: true}, ask{0, true})
+	next(5*time.Second, queueState{events: 2})
+	next(2600*time.Millisecond+raiseAfterMin, queueState{events: 2}, ask{8400, false})
+	if s.running != 8400 {
+		t.Fatalf("running %d", s.running)
+	}
+}

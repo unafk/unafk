@@ -7,9 +7,12 @@ import (
 )
 
 // captureRestarts is false on macOS: unafk-capture takes too long to start
-// to be restarted for a keyframe. Until it can be asked for one, dropped
-// frames mean a still picture up to its next keyframe.
+// to be restarted for a keyframe. It is asked for one instead.
 const captureRestarts = false
+
+// captureCommands says that the capture program takes commands on its
+// standard input: a keyframe, another bitrate (see captureCommand).
+const captureCommands = true
 
 const (
 	tcpNotsentLowat = 0x201  // TCP_NOTSENT_LOWAT
