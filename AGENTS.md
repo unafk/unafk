@@ -205,7 +205,8 @@ reach the app, because access is off or the app is not open, leave nothing.
 ```
 
 - `n` counts from 1 since the app started. `t` is UTC with milliseconds.
-- `args` are the arguments as given, without `goal`. `text` is the line the
+- `args` are the arguments as given, without `goal`; a `type` text is kept
+  to its first 2000 characters. `text` is the line the
   assistant got back; for a screenshot that is its size, never the picture.
 - `ms` is how long the call took. `computer` is the name on screen when the
   call ended, empty with none. `client` is empty when not given.

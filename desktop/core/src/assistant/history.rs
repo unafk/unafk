@@ -17,6 +17,10 @@ pub const SHOW_TYPED_TEXT: bool = true;
 /// The most of a typed text a row shows, in characters.
 pub const TYPED_ROW_MAX: usize = 60;
 
+/// The most of a typed text a record keeps, in characters. A call can carry
+/// a megabyte, and 500 records are kept.
+pub const TYPED_KEEP_MAX: usize = 2000;
+
 /// One call that reached the app. The fields are the contract in AGENTS.md.
 #[derive(Clone, Debug, Serialize)]
 pub struct Record {
@@ -131,6 +135,11 @@ impl History {
         if r.goal.chars().count() > GOAL_MAX {
             r.goal = r.goal.chars().take(GOAL_MAX).collect();
         }
+        if let Some(Value::String(t)) = r.args.get_mut("text")
+            && t.chars().count() > TYPED_KEEP_MAX
+        {
+            *t = t.chars().take(TYPED_KEEP_MAX).chain(['…']).collect();
+        }
         {
             let mut all = self.records.lock().unwrap();
             all.push_back(r);
@@ -195,6 +204,13 @@ mod tests {
         r.goal = "å".repeat(GOAL_MAX + 50);
         h.add(r);
         assert_eq!(h.all()[0].goal.chars().count(), GOAL_MAX);
+    }
+
+    #[test]
+    fn cuts_a_long_typed_text() {
+        let h = History::new();
+        h.add(record("type", json!({"text": "x".repeat(TYPED_KEEP_MAX + 10)})));
+        assert_eq!(h.all()[0].args["text"].as_str().unwrap().chars().count(), TYPED_KEEP_MAX + 1);
     }
 
     #[test]
