@@ -12,8 +12,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod display;
+mod flv;
 mod log;
 mod platform;
+mod sender;
 mod state;
 mod tailscale;
 
@@ -237,7 +239,7 @@ fn serve(mut conn: TcpStream, who: String) {
     let _awake = platform::hold_awake();
 
     let with_cursor = h.cursor.unwrap_or(true);
-    let mut video = match platform::start_video(&disp, out_w, out_h, h.fps, h.kbps, with_cursor) {
+    let video = match platform::start_video(&disp, out_w, out_h, h.fps, h.kbps, with_cursor) {
         Ok(v) => v,
         Err(e) => {
             logf!("video: {e}");
@@ -264,10 +266,6 @@ fn serve(mut conn: TcpStream, who: String) {
         h.kbps,
         video.screen
     );
-    if conn.write_all(&video.first).is_err() {
-        return;
-    }
-
     let events = Arc::new(AtomicU64::new(0));
     let input = {
         let events = events.clone();
@@ -301,20 +299,8 @@ fn serve(mut conn: TcpStream, who: String) {
         })
     };
 
-    let mut sent = video.first.len() as u64;
-    let mut buf = vec![0u8; 64 << 10];
-    loop {
-        let n = match video.out.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        if conn.write_all(&buf[..n]).is_err() {
-            break;
-        }
-        sent += n as u64;
-    }
+    let sent = sender::run(&mut conn, video, disp.clone(), out_w, out_h, h.fps, h.kbps, with_cursor, &who);
     cancel();
-    video.stop();
     let _ = input.join();
     logf!(
         "session end: {who}, {:.1} MB sent, {} input events received",

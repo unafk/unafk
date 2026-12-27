@@ -11,7 +11,7 @@ mod video;
 pub use audio::start_audio;
 pub use displays::{add_virtual_display, displays, gather_on, remove_virtual_display, set_main_display};
 pub use input::Injector;
-pub use video::start_video;
+pub use video::{Video, start_video};
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -158,4 +158,26 @@ pub fn hold_awake() -> AwakeHold {
 pub fn wake_display() {
     unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED) };
     input::nudge();
+}
+
+/// Keeps what waits unsent in the kernel close to what the connection can
+/// carry right now (Windows' "ideal send backlog"), so a slow link makes video
+/// queue in the host, where late frames can be dropped, rather than in the
+/// socket. Called now and then: the ideal changes with the link.
+pub fn tune_send(conn: &std::net::TcpStream) -> Option<u32> {
+    use std::os::windows::io::AsRawSocket;
+    use windows::Win32::Networking::WinSock::{SO_SNDBUF, SOCKET, SOL_SOCKET, WSAIoctl, setsockopt};
+    const SIO_IDEAL_SEND_BACKLOG_QUERY: u32 = 0x4004_747B;
+    let s = SOCKET(conn.as_raw_socket() as usize);
+    let mut isb = 0u32;
+    let mut got = 0u32;
+    let r = unsafe {
+        WSAIoctl(s, SIO_IDEAL_SEND_BACKLOG_QUERY, None, 0, Some(&mut isb as *mut u32 as *mut _), 4, &mut got, None, None)
+    };
+    if r != 0 {
+        return None;
+    }
+    let size = isb.max(16 << 10) as i32;
+    unsafe { setsockopt(s, SOL_SOCKET, SO_SNDBUF, Some(&size.to_ne_bytes())) };
+    Some(size as u32)
 }

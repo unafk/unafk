@@ -6,7 +6,7 @@
 //! to most compatible and remembers the one that worked for each display.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Stdio};
 use std::sync::{Mutex, OnceLock, mpsc};
@@ -16,14 +16,16 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 
 use super::command;
 use crate::display::Display;
+use crate::flv::{FlvReader, Frame};
 use crate::logf;
 
-/// A running capture.
+/// A running capture. Dropping it stops ffmpeg, which ends its frames.
 pub struct Video {
     child: Child,
-    pub out: ChildStdout,
-    /// What it produced first, read to make sure it works.
-    pub first: Vec<u8>,
+    /// The frames after `first`; taken by whoever reads them.
+    pub frames: Option<FlvReader<ChildStdout>>,
+    /// Its first frame, read to make sure it works. Always a key frame.
+    pub first: Option<Frame>,
     /// false: a test pattern instead of the screen.
     pub screen: bool,
 }
@@ -132,25 +134,40 @@ fn vendor_encoder(vendor: u32) -> Option<&'static str> {
     }
 }
 
-/// Low-latency H.264 like the other hosts': constant bitrate, no B-frames, a
-/// key frame every ten seconds, BT.709 colour.
+/// Low-latency H.264 like the other hosts': variable bitrate with the asked
+/// rate as its ceiling, so a still screen costs almost nothing (constant
+/// bitrate padded it to the full rate); no QP below 20, which only spends
+/// bits nobody sees; no B-frames; a key frame every ten seconds (the sender
+/// restarts ffmpeg when it needs one sooner); BT.709 colour. FLV out, so the
+/// host knows where each frame ends.
 fn encoder_args(enc: &str, fps: i32, kbps: i32) -> Vec<String> {
     let rate = format!("{kbps}k");
     let buf = format!("{}k", (kbps / 4).max(500)); // a quarter second: small, for low latency
+    let half = format!("{}k", kbps / 2);
     let mut a: Vec<&str> = vec!["-c:v", enc];
     match enc {
-        "h264_nvenc" => a.extend(["-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-rc", "cbr", "-profile:v", "high"]),
-        "h264_amf" => a.extend(["-usage", "ultralowlatency", "-rc", "cbr", "-profile:v", "high"]),
-        "h264_qsv" => a.extend(["-preset", "veryfast", "-look_ahead", "0", "-low_delay_brc", "1", "-profile:v", "high"]),
-        _ => a.extend(["-preset", "ultrafast", "-tune", "zerolatency"]),
+        "h264_nvenc" => a.extend([
+            "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-rc", "vbr", "-profile:v", "high",
+            "-b:v", &rate,
+        ]),
+        "h264_amf" => a.extend([
+            "-usage", "ultralowlatency", "-rc", "vbr_peak", "-filler_data", "0", "-profile:v", "high",
+            "-b:v", &rate,
+        ]),
+        // Quick Sync is constant bitrate when the target equals the ceiling.
+        "h264_qsv" => a.extend([
+            "-preset", "veryfast", "-look_ahead", "0", "-low_delay_brc", "1", "-profile:v", "high",
+            "-b:v", &half,
+        ]),
+        _ => a.extend(["-preset", "ultrafast", "-tune", "zerolatency", "-crf", "23"]),
     }
     let gop = (fps * 10).to_string();
     let mut out: Vec<String> = a.into_iter().map(String::from).collect();
     out.extend(
         [
-            "-b:v", &rate, "-maxrate", &rate, "-bufsize", &buf, "-bf", "0", "-g", &gop,
+            "-maxrate", &rate, "-bufsize", &buf, "-qmin", "20", "-bf", "0", "-g", &gop,
             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-            "-flush_packets", "1", "-f", "h264", "pipe:1",
+            "-flush_packets", "1", "-f", "flv", "pipe:1",
         ]
         .map(String::from),
     );
@@ -204,9 +221,9 @@ fn plans(disp: &Display, w: i32, h: i32, fps: i32, kbps: i32, cursor: bool) -> V
     plans
 }
 
-/// Starts ffmpeg and waits for its first output, so that a pipeline that
+/// Starts ffmpeg and waits for its first frame, so that a pipeline that
 /// cannot work on this machine is noticed before the viewer is told anything.
-fn try_ffmpeg(ff: &Path, args: &[String], wait: Duration) -> Result<(Child, ChildStdout, Vec<u8>), String> {
+fn try_ffmpeg(ff: &Path, args: &[String], wait: Duration) -> Result<(Child, FlvReader<ChildStdout>, Frame), String> {
     let mut child = command(ff)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
         .args(args)
@@ -222,16 +239,19 @@ fn try_ffmpeg(ff: &Path, args: &[String], wait: Duration) -> Result<(Child, Chil
             }
         });
     }
-    let mut out = child.stdout.take().unwrap();
+    let mut frames = FlvReader::new(child.stdout.take().unwrap());
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut buf = vec![0u8; 64 << 10];
-        let n = out.read(&mut buf).unwrap_or(0);
-        buf.truncate(n);
-        let _ = tx.send((buf, out));
+        let first = frames.next();
+        let _ = tx.send((first, frames));
     });
     match rx.recv_timeout(wait) {
-        Ok((first, out)) if !first.is_empty() => Ok((child, out, first)),
+        Ok((Ok(first), frames)) => Ok((child, frames, first)),
+        Ok((Err(e), _)) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(format!("no video: {e}"))
+        }
         _ => {
             let _ = child.kill();
             let _ = child.wait();
@@ -251,12 +271,12 @@ pub fn start_video(disp: &Display, w: i32, h: i32, fps: i32, kbps: i32, cursor: 
     }
     for p in &plans {
         match try_ffmpeg(&ff, &p.args, Duration::from_secs(6)) {
-            Ok((child, out, first)) => {
+            Ok((child, frames, first)) => {
                 if good.as_ref() != Some(&p.name) {
                     logf!("display {} captured with {}", disp.id, p.name);
                     LAST_GOOD.lock().unwrap().get_or_insert_with(HashMap::new).insert(disp.id, p.name.clone());
                 }
-                return Ok(Video { child, out, first, screen: true });
+                return Ok(Video { child, frames: Some(frames), first: Some(first), screen: true });
             }
             Err(e) => logf!("display {}: {} did not work: {e}", disp.id, p.name),
         }
@@ -269,6 +289,6 @@ pub fn start_video(disp: &Display, w: i32, h: i32, fps: i32, kbps: i32, cursor: 
         .map(String::from)
         .to_vec();
     args.extend(encoder_args(encoders()[0], fps, kbps));
-    let (child, out, first) = try_ffmpeg(&ff, &args, Duration::from_secs(6))?;
-    Ok(Video { child, out, first, screen: false })
+    let (child, frames, first) = try_ffmpeg(&ff, &args, Duration::from_secs(6))?;
+    Ok(Video { child, frames: Some(frames), first: Some(first), screen: false })
 }

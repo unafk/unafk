@@ -8,7 +8,7 @@ app, and the host program they connect to. Working proof of concept.
 | Path | What it is |
 | --- | --- |
 | `host/` | The program on the computer being controlled. Go. On macOS with Objective-C for displays, input and the interface (`ui_darwin.m`: menu bar icon and panel, setup window, session frame). On Linux with Hyprland: `*_linux.go`, no interface. `platform_*.go` hold the paths, capture commands and keep-awake that differ. `state.go` holds who is connected and the settings. |
-| `host-rs/` | The host in Rust, replacing `host/` one system at a time. Windows only so far: `src/platform/win/` holds displays, input (SendInput), sound (WASAPI loopback) and video (ffmpeg). The protocol code in `src/main.rs` and `src/state.rs` is shared. |
+| `host-rs/` | The host in Rust, replacing `host/` one system at a time. Windows only so far: `src/platform/win/` holds displays, input (SendInput), sound (WASAPI loopback) and video (ffmpeg). The protocol code in `src/main.rs` and `src/state.rs` is shared. `src/sender.rs` keeps video live (drops late frames, restarts ffmpeg at another bitrate), as `host/sender.go` does; ffmpeg writes FLV, which `src/flv.rs` turns back into Annex B, because raw H.264 does not show where a frame ends. |
 | `host/capture/` | `unafk-capture`, the helper the host starts per session: ScreenCaptureKit capture, VideoToolbox H.264, system audio. |
 | `app/` | The headset app (Meta Quest). Kotlin. 2D windows (`StreamActivity`) and an immersive workspace on Meta Spatial SDK (`WorkspaceActivity`). |
 | `android/` | The phone app. Kotlin, plain Android views. For a phone with a monitor, keyboard and mouse attached. |
