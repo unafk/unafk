@@ -40,10 +40,11 @@
 
 Three programs that find each other on your tailnet:
 
-- **The host** runs on the computer you want to reach: a Mac, or a Linux
-  computer running Hyprland. On the Mac it lives in the menu bar, shows who is
+- **The host** runs on the computer you want to reach: a Mac, a Linux
+  computer running Hyprland, or a Windows PC. On the Mac it lives in the menu bar, shows who is
   connected, and lets you end a session from the Mac. On Linux it runs in the
-  background as a user service.
+  background as a user service, and on Windows as a program that starts when
+  you sign in.
 - **The phone app** turns an Android phone with a monitor, keyboard and mouse
   attached into a desk for your other computers. It also works on the phone's
   own screen.
@@ -57,8 +58,9 @@ that belong to the same Tailscale user.
 Get the host and the apps at **[unafk.app](https://unafk.app)**, or build
 everything from this repository. See [Install](#install).
 
-> **Status: working proof of concept.** The host runs on macOS and on Linux
-> with Hyprland; the Linux host is newer and has no interface of its own. Much
+> **Status: working proof of concept.** The host runs on macOS, on Linux
+> with Hyprland and on Windows; the Linux and Windows hosts are newer and have
+> no interface of their own. Much
 > of the code has been used by one person on a handful of devices. See
 > [Known gaps](#known-gaps).
 
@@ -137,6 +139,7 @@ updates itself.
 | Path | What it is |
 | --- | --- |
 | `host/` | The program on the computer being controlled. Go. On macOS with Objective-C for displays, input and the menu bar interface; on Linux with Hyprland in the `*_linux.go` files. |
+| `host-rs/` | The host in Rust, for Windows so far. |
 | `host/capture/` | `unafk-capture`, the macOS helper the host starts per session: ScreenCaptureKit capture, VideoToolbox encoding, system audio. |
 | `android/` | The phone app. Kotlin, plain Android views. |
 | `app/` | The Meta Quest headset app. Kotlin: 2D windows that Horizon OS places, and an immersive workspace built on Meta Spatial SDK. |
@@ -153,10 +156,12 @@ updates itself.
     test pattern shown when Screen Recording is not allowed; or
   - a Linux computer running Hyprland, with `gpu-screen-recorder` (video),
     `parec` (sound), `wtype` (text), optionally `wf-recorder` (virtual
-    screens), and write access to `/dev/uinput` (pointer and keys).
+    screens), and write access to `/dev/uinput` (pointer and keys); or
+  - a Windows 10 or 11 PC, with `ffmpeg` (`winget install Gyan.FFmpeg`).
 - An Android phone, or a Meta Quest headset in developer mode.
 - To build: Go, `gomobile` and `gobind`, JDK 21, the Android SDK with an NDK,
-  and, for the Mac host, the Xcode command line tools.
+  and, for the Mac host, the Xcode command line tools; for the Windows host,
+  Rust with the MSVC toolchain.
 
 ## Build and install
 
@@ -177,6 +182,9 @@ open /Applications/unafk-host.app
 
 # Linux host (Hyprland)
 ./scripts/install-host-linux.sh     # builds ~/.local/bin/unafk-host, starts the user service
+
+# Windows host (PowerShell, on the PC itself)
+powershell -ExecutionPolicy Bypass -File scripts\install-host-windows.ps1
 ```
 
 The first time it opens, the host walks you through the two things macOS has
@@ -188,6 +196,10 @@ The Linux host runs as the systemd user service `unafk-host` whenever you are
 logged in to Hyprland. Its logs: `journalctl --user -u unafk-host`. The
 macOS host cannot be cross-built from Linux. The Linux host has no C in it and
 builds from either (`scripts/build-host-linux.sh`).
+
+The Windows host is installed in `%LOCALAPPDATA%\unafk\` and starts whenever
+you sign in to Windows; its log is `host.log` there. It has no virtual screens
+yet.
 
 `./scripts/publish-app.sh` offers the built apps through the host on the same
 computer; each app's **Update app** button then installs them without a cable.
@@ -287,7 +299,8 @@ Older hosts ignore fields they do not know, and clients check what came back.
 
 ## Known gaps
 
-- There is no Windows host.
+- The Windows host is new and built from source. It has been used on one PC,
+  and has no virtual screens or interface yet.
 - From 0.2.1 the macOS download is signed with an Apple Developer ID and
   notarised. Hosts from 0.2.0 or earlier, and hosts you built yourself, do not
   update to it by themselves: install it by hand once, and give it Screen
