@@ -159,7 +159,7 @@ session, so the user sees what happens and there is still one viewer.
 
 The first JSON line of a connection decides what it is.
 
-- **Video:** `{"h","fps","kbps","display","cursor"}` → one header line `{"w","h","fps","display","screen","why","control","nopointer"}`, then H.264 Annex B. `cursor:false` leaves the pointer out of the picture; the header says `nopointer:true` when it did. `screen:false` means the picture is a test pattern because the screen could not be captured; `why` then says why in words the app shows as is (a missing program, no Screen Recording permission, a capture program that sent nothing). Older hosts send no `why`, and may be a Mac or Linux.
+- **Video:** `{"h","fps","kbps","display","cursor"}` → one header line `{"w","h","fps","display","screen","why","control","nopointer"}`, then H.264 Annex B. The host sends whole frames, each ended by an access unit delimiter, without the encoder's filler. It drops frames that would arrive late and goes on from a keyframe, and on Linux changes the bitrate during the session (see "Sending video"); `kbps` is the most it uses. A viewer sees a picture that sometimes stands still and jumps forward, with new SPS/PPS at the same size. `cursor:false` leaves the pointer out of the picture; the header says `nopointer:true` when it did. `screen:false` means the picture is a test pattern because the screen could not be captured; `why` then says why in words the app shows as is (a missing program, no Screen Recording permission, a capture program that sent nothing). Older hosts send no `why`, and may be a Mac or Linux.
 - **Input**, as lines on the same connection: `{"t":"m","x","y"}` move, `b` button, `s` scroll, `k` key, `u` text. `x`,`y` are 0–1 across the streamed display; outside that range is allowed during a drag.
 - **Sound:** `{"audio":true}` → 48 kHz stereo 16-bit PCM.
 - **Screens:** `{"cmd":"displays"|"add"|"remove"|"main", ...}` → `{"displays":[{id,name,w,h,main,virtual,x,y,pw,ph}]}`. `add` creates a virtual screen of `w`×`h`. With `"take":true` the Mac's own screens are set to show it, which moves the desktop and every window onto it; the new screen then has `seen:true` and the real screens leave the list until it is removed. `x,y,pw,ph` are the arrangement in points.
@@ -168,6 +168,17 @@ The first JSON line of a connection decides what it is.
 - **Refusals:** a paused host answers any first line except an update with `{"error":"paused"}` and closes. A device whose session was ended at the Mac gets `{"ended":true,"error":"ended"}` on its next video connection for a few seconds, and must not reconnect by itself.
 
 Older hosts ignore fields they do not know. Clients must check what came back (`nopointer`, the echoed `app`, whether `add` produced a new screen) and fall back.
+
+## Sending video (`host/sender.go`, `host/annexb.go`)
+
+- A goroutine per capture program reads its output all the time and cuts it into frames (`auSplitter`), so the network never holds the encoder up. Filler (NAL type 12) and the encoder's own delimiters are left out; every frame gets one delimiter at its end.
+- A frame is complete when the next one starts, when the encoder sends a delimiter (`unafk-capture` does), or, on Linux, when the pipe from the encoder is empty after a read. The pipe is made 1 MB for that, so a frame fits in it; a frame taken for complete too early is counted as `torn` in the log and followed by a keyframe.
+- The socket has `TCP_NOTSENT_LOWAT` set (16 KB), so the kernel holds almost nothing unsent and a slow connection shows up at once as a write that waits. Frames wait in `frameQueue` meanwhile.
+- When a frame has waited more than `lateLimit` (100 ms; the frames behind a keyframe get the time the keyframe took on top), everything waiting is dropped, and every frame after it until a keyframe that is not late itself.
+- Linux (`captureRestarts`): gpu-screen-recorder and wf-recorder cannot be asked for a keyframe or another bitrate, so the host starts a second capture program at a lower bitrate and switches to it at its first frame, a keyframe (about 140 ms with gpu-screen-recorder). After a while without late frames it does the same at a higher bitrate, up to what the viewer asked for; the old program runs until the new one has sent a frame, so that switch shows nothing. The numbers are the constants at the top of `sender.go`.
+- macOS: `unafk-capture` is not restarted. Frames are dropped later (500 ms) and the picture stands still until the helper's next keyframe, up to 10 s. The helper needs a way to be asked for a keyframe and a bitrate.
+- The test pattern is never dropped.
+- Every 5 s a session logs what it sent: Mbit/s, frames sent and dropped, the most the kernel had unsent, how late the latest frame left, and the bitrate. `UNAFK_FRAMELOG=<file>` makes the host write a line per frame sent (where it ends in the stream, when it came from the encoder), for a measuring viewer on the same computer.
 
 ## Things that are easy to get wrong
 
