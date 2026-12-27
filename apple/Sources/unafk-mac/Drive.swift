@@ -94,8 +94,10 @@ enum Drive {
             if ready.wait(timeout: .now() + 20) == .timedOut { stop(1, "no picture from \(host) in 20 s") }
             if let why = current(\.0) { stop(1, why) }
             let h = s.header
-            say(["ok": true, "step": "connect", "w": h?.w ?? 0, "h": h?.h ?? 0, "display": h?.display ?? 0,
-                 "control": h?.control ?? false, "screen": h?.screen ?? false])
+            var hello: [String: Any] = ["ok": true, "step": "connect", "w": h?.w ?? 0, "h": h?.h ?? 0, "display": h?.display ?? 0,
+                                        "control": h?.control ?? false, "screen": h?.screen ?? false]
+            if let why = h?.why, !why.isEmpty { hello["why"] = why }
+            say(hello)
             var failed = false
             func one(_ line: String) {
                 let line = line.trimmingCharacters(in: .whitespaces)

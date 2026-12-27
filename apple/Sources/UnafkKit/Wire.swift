@@ -30,6 +30,8 @@ public struct StreamHeader: Decodable {
     public var screen: Bool?
     public var control: Bool?
     public var nopointer: Bool?
+    /// With `screen:false`: why the host shows a test pattern, in words for the user. Newer hosts only.
+    public var why: String?
     public var error: String?
     public var ended: Bool?
 }

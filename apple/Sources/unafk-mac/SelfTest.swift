@@ -62,6 +62,9 @@ enum SelfTest {
         check("json: whole doubles", jsonLine(60.0) == "60" && jsonLine(Double.nan) == "null")
 
         var pc = Computer(name: "a", address: "192.0.2.1", os: "linux")
+        let old = try? JSONDecoder().decode(StreamHeader.self, from: Data(#"{"w":1920,"h":1080,"screen":false}"#.utf8))
+        let new = try? JSONDecoder().decode(StreamHeader.self, from: Data(#"{"w":1920,"h":1080,"screen":false,"why":"no monitor"}"#.utf8))
+        check("header: why", old?.screen == false && old?.why == nil && new?.why == "no monitor")
         check("computer: checking", pc.openable && pc.detail == "LINUX · CHECKING…")
         pc.answers = false
         pc.ssh = true

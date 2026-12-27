@@ -144,7 +144,7 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.session === s, let w = h.w, let ht = h.h else { return }
                 self.display = h.display ?? display
-                self.header = "\(w)×\(ht) @ \(h.fps ?? 0)" + (h.screen == false ? " · no screen access on the computer" : "")
+                self.header = "\(w)×\(ht) @ \(h.fps ?? 0)" + (h.screen == false ? " · " + (h.why.flatMap { $0.isEmpty ? nil : $0 } ?? "no screen access on the computer") : "")
                     + (h.control == false ? " · no control" : "")
                 self.pictureFacts = "\(w)×\(ht) · \(h.fps ?? 0)"
                 self.status = ""

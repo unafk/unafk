@@ -224,10 +224,12 @@ public final class StreamSession {
             return
         }
         headerDone = true
-        log.event("header", [
+        var fields: [String: Any] = [
             "ms": ms(startNs, at), "w": h.w ?? 0, "h": h.h ?? 0, "fps": h.fps ?? 0, "display": h.display ?? 0,
             "screen": h.screen ?? false, "control": h.control ?? false, "nopointer": h.nopointer ?? false,
-        ])
+        ]
+        if let why = h.why, !why.isEmpty { fields["why"] = why }
+        log.event("header", fields)
         metrics.begin(at: startNs)
         onHeader?(h)
         if !rest.isEmpty { splitter.feed(Data(rest), at: at, emit: nal) }
