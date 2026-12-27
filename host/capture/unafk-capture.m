@@ -5,6 +5,11 @@
 // unafk-capture audio  writes what the Mac is playing instead: 48 kHz stereo,
 // signed 16-bit little-endian PCM.
 //
+// While it runs it takes commands on stdin, one per line:
+//   keyframe     the next frame is a keyframe, and is encoded at once
+//   bitrate N    the encoder aims for N kbit/s from here on
+// The host sends them when the connection cannot keep up with the video.
+//
 // ScreenCaptureKit only delivers a frame when the screen changes. The viewer
 // needs the start of the next frame to know the current one is complete, so
 // when the screen goes still the last frame is encoded again (a few hundred
@@ -23,6 +28,7 @@ static CVPixelBufferRef lastBuf; // capQ only
 static uint64_t lastEncodeNs;    // capQ only
 static int repeats;              // capQ only
 static int gFps;
+static atomic_int wantKey;       // the host asked for a keyframe
 
 static uint64_t nowNs(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
@@ -92,10 +98,38 @@ static void encoded(void *ctx, void *src, OSStatus st, VTEncodeInfoFlags flags, 
 // capQ only. When the pipe to the host is backed up (slow network), frames are
 // skipped here rather than queued, so the picture stays current.
 static void encodeFrame(CVPixelBufferRef pb) {
-	if (atomic_load(&pending) > 2) return;
+	// A keyframe that was asked for is what the viewer is waiting for: it is
+	// never skipped.
+	BOOL key = atomic_exchange(&wantKey, 0) != 0;
+	if (!key && atomic_load(&pending) > 2) return;
 	uint64_t t = nowNs();
 	lastEncodeNs = t;
-	VTCompressionSessionEncodeFrame(enc, pb, CMTimeMake((int64_t)(t / 1000), 1000000), kCMTimeInvalid, NULL, NULL, NULL);
+	NSDictionary *props = key ? @{(id)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES} : nil;
+	OSStatus st = VTCompressionSessionEncodeFrame(enc, pb, CMTimeMake((int64_t)(t / 1000), 1000000), kCMTimeInvalid,
+		(__bridge CFDictionaryRef)props, NULL, NULL);
+	if (st != noErr && key) atomic_store(&wantKey, 1);
+}
+
+static void setProp(CFStringRef key, CFTypeRef value);
+
+// Reads the host's commands (see top of file) until stdin closes. Stdin is
+// closed from the start when something other than the host runs this.
+static void readCommands(void) {
+	char line[64];
+	while (fgets(line, sizeof line, stdin)) {
+		int kbps = 0;
+		if (strncmp(line, "keyframe", 8) == 0) {
+			atomic_store(&wantKey, 1);
+			// On a still screen the next frame could be a tenth of a second away.
+			dispatch_async(capQ, ^{
+				if (lastBuf && atomic_load(&wantKey)) encodeFrame(lastBuf);
+			});
+		} else if (sscanf(line, "bitrate %d", &kbps) == 1 && kbps >= 100 && kbps <= 500000) {
+			dispatch_async(capQ, ^{
+				setProp(kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef)@(kbps * 1000));
+			});
+		}
+	}
 }
 
 @interface Capturer : NSObject <SCStreamOutput, SCStreamDelegate>
@@ -265,7 +299,7 @@ int main(int argc, char **argv) {
 			cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 			cfg.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
 			cfg.showsCursor = showCursor;
-			cfg.queueDepth = 5;
+			cfg.queueDepth = 3; // the least there is: frames that wait here are late
 			stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:cap];
 			NSError *addErr;
 			if (![stream addStreamOutput:cap type:SCStreamOutputTypeScreen sampleHandlerQueue:capQ error:&addErr]) {
@@ -293,6 +327,7 @@ int main(int argc, char **argv) {
 			encodeFrame(lastBuf);
 		});
 		dispatch_resume(timer);
+		[NSThread detachNewThreadWithBlock:^{ readCommands(); }];
 		dispatch_main();
 	}
 }

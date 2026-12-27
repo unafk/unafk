@@ -314,9 +314,19 @@ func serve(conn net.Conn, who string) {
 	// the hardware encoder. Without screen access, or if the helper fails,
 	// send a test pattern instead: the viewer then shows that the link works
 	// and only the screen capture is missing.
+	// commands is the standard input of the program run started last, where
+	// it takes commands (see captureCommands).
+	var commands io.WriteCloser
 	run := func(bin string, args ...string) (*exec.Cmd, io.ReadCloser, error) {
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Stderr = log.Writer()
+		if commands = nil; captureCommands {
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				return nil, nil, err
+			}
+			commands = in
+		}
 		out, err := cmd.StdoutPipe()
 		if err != nil {
 			return nil, nil, err
@@ -439,7 +449,15 @@ func serve(conn net.Conn, who string) {
 			return run(bin, args...)
 		}
 	}
-	n := sendVideo(conn, fmt.Sprintf("display %d", disp.ID), cmd, video, first[:n0], h.Kbps, h.FPS, screen, again)
+	// One that takes commands is asked instead.
+	var tune tuneFunc
+	if in := commands; in != nil && screen {
+		tune = func(kbps int, key bool) error {
+			_, err := io.WriteString(in, captureCommand(kbps, key))
+			return err
+		}
+	}
+	n := sendVideo(conn, fmt.Sprintf("display %d", disp.ID), cmd, video, first[:n0], h.Kbps, h.FPS, screen, again, tune)
 	log.Printf("session end: %s, %.1f MB sent, %d input events received", who, float64(n)/1e6, events.Load())
 }
 

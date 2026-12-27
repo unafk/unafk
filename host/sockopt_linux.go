@@ -12,6 +12,9 @@ import (
 // capture programs have no other way to ask for either.
 const captureRestarts = true
 
+// captureCommands is false on Linux: its capture programs take no commands.
+const captureCommands = false
+
 const (
 	tcpNotsentLowat = 25     // TCP_NOTSENT_LOWAT
 	siocOutqNsd     = 0x894B // SIOCOUTQNSD: bytes not sent yet

@@ -16,9 +16,10 @@ import (
 // network never holds it up. Frames wait in a short queue for the
 // connection. When the connection is slower than the video, frames are
 // dropped instead of being shown late: everything up to the next keyframe
-// goes, and where the capture program can be started again (see
-// captureRestarts) it is, at a lower bitrate, because a new one starts with
-// a keyframe. The bitrate goes up again, slowly, while nothing is dropped.
+// goes. A capture program that takes commands (see captureCommands) is asked
+// for a keyframe and a lower bitrate; one that can only be started again (see
+// captureRestarts) is, at a lower bitrate, because a new one starts with a
+// keyframe. The bitrate goes up again, slowly, while nothing is dropped.
 
 const (
 	// lateLimit is how long a frame may wait for the connection before
@@ -26,9 +27,10 @@ const (
 	// keyframe is about a tenth of a second of video data, and the frames
 	// behind it wait while it is sent.
 	lateLimit = 100 * time.Millisecond
-	// lateLimitNoKey is the same where the capture program cannot be started
-	// again: there, dropping means a still picture until its next keyframe,
-	// which can be seconds away, so it takes more to be worth it.
+	// lateLimitNoKey is the same where the capture program can neither be
+	// asked for a keyframe nor started again: there, dropping means a still
+	// picture until its next keyframe, which can be seconds away, so it takes
+	// more to be worth it.
 	lateLimitNoKey = 500 * time.Millisecond
 	// The frames behind a keyframe may also wait for as long as the keyframe
 	// took to get sent (at most keyAllowMax), an allowance that runs out over
@@ -42,6 +44,7 @@ const (
 	unsentLowat = 16 << 10
 	writeChunk  = 16 << 10
 
+	keyAgain      = time.Second      // before a capture program is asked for a keyframe a second time
 	minRestartGap = 3 * time.Second  // between two starts of the capture program
 	minLowerGap   = time.Second      // the same, when the bitrate has to come down
 	lowerBy       = 0.7              // bitrate after frames were dropped: at most this much of the old
@@ -292,11 +295,28 @@ func nextBitrate(cur, carried, floor int) int {
 // spawnFunc starts the capture program again at another bitrate.
 type spawnFunc func(kbps int) (*exec.Cmd, io.ReadCloser, error)
 
+// tuneFunc asks the running capture program for another bitrate (kbps, 0
+// for none) and, with key, for a keyframe.
+type tuneFunc func(kbps int, key bool) error
+
+// captureCommand is what tuneFunc writes to unafk-capture.
+func captureCommand(kbps int, key bool) string {
+	s := ""
+	if kbps > 0 {
+		s = fmt.Sprintf("bitrate %d\n", kbps)
+	}
+	if key {
+		s += "keyframe\n"
+	}
+	return s
+}
+
 type sender struct {
 	conn  net.Conn
 	label string
 	q     *frameQueue
 	spawn spawnFunc
+	tune  tuneFunc
 	asked int
 	floor int
 
@@ -321,7 +341,8 @@ type sender struct {
 	pendingKbps int
 	pendingWhy  string
 	pendingAt   time.Time
-	lastSpawn   time.Time
+	lastSpawn   time.Time // the last start, or with tune the last change of bitrate
+	lastKey     time.Time // when tune was last asked for a keyframe
 	lastDrop    time.Time
 	lastRaise   time.Time
 	raiseAfter  time.Duration
@@ -338,22 +359,22 @@ type rateSample struct {
 
 // sendVideo sends the capture program's video until it or the connection
 // ends, and returns the bytes sent. first is what was already read from
-// video. With drop, late frames are dropped; spawn, if not nil, is then used
-// to get a keyframe and another bitrate. It ends cmd, and every program
-// spawn started, before it returns.
-func sendVideo(conn net.Conn, label string, cmd *exec.Cmd, video io.ReadCloser, first []byte, kbps, fps int, drop bool, spawn spawnFunc) int64 {
+// video. With drop, late frames are dropped; tune or else spawn, if not nil,
+// is then used to get a keyframe and another bitrate. It ends cmd, and every
+// program spawn started, before it returns.
+func sendVideo(conn net.Conn, label string, cmd *exec.Cmd, video io.ReadCloser, first []byte, kbps, fps int, drop bool, spawn spawnFunc, tune tuneFunc) int64 {
 	if err := setUnsentLowat(conn, unsentLowat); err != nil {
 		log.Printf("%s: TCP_NOTSENT_LOWAT: %v", label, err)
 	}
 	late := max(lateLimit, 2*time.Second/time.Duration(fps))
-	if spawn == nil {
+	if spawn == nil && tune == nil {
 		late = lateLimitNoKey
 	}
 	if !drop {
-		late, spawn = 1<<62, nil
+		late, spawn, tune = 1<<62, nil, nil
 	}
 	s := &sender{
-		conn: conn, label: label, spawn: spawn,
+		conn: conn, label: label, spawn: spawn, tune: tune,
 		q:     newFrameQueue(late, 1),
 		asked: kbps, floor: min(floorKbps, kbps), running: kbps,
 		lastID: 1, raiseAfter: raiseAfterMin, procs: map[int]*exec.Cmd{1: cmd},
@@ -559,6 +580,10 @@ func (s *sender) step(now time.Time, st queueState) {
 		log.Printf("%s: %d frames waited, the oldest for %d ms, while the connection took %d kbit/s; dropping until a keyframe",
 			s.label, st.lateFrames, st.lateBy.Milliseconds(), carried)
 	}
+	if s.tune != nil {
+		s.stepTune(now, st)
+		return
+	}
 	if s.spawn == nil || s.pending != 0 || now.Sub(s.lastSpawn) < minLowerGap {
 		return
 	}
@@ -582,6 +607,52 @@ func (s *sender) step(now time.Time, st queueState) {
 	case !st.dropping && s.running < s.asked && now.Sub(s.lastDrop) >= s.raiseAfter && now.Sub(s.lastSpawn) >= s.raiseAfter:
 		s.start(now, min(s.asked, int(float64(s.running)*raiseBy)/100*100), "no late frames for a while")
 		s.lastRaise, s.beforeRaise = now, s.running
+	}
+}
+
+// stepTune is step for a capture program that takes commands: nothing is
+// started, the bitrate changes at once and a keyframe comes with the next
+// frame.
+func (s *sender) stepTune(now time.Time, st queueState) {
+	kbps, key, why := 0, false, ""
+	switch {
+	case s.needLower:
+		s.needLower = false
+		key, why = true, "frames were late"
+		if now.Sub(s.lastSpawn) >= minLowerGap {
+			k := nextBitrate(s.running, s.dropCarried, s.floor)
+			if s.backTo > 0 && s.backTo < s.running {
+				k = s.backTo
+			}
+			if k < s.running {
+				kbps = k
+			}
+		}
+	case st.dropping && st.waiting && now.Sub(s.lastKey) >= keyAgain:
+		key, why = true, "still no keyframe"
+	case !st.dropping && s.running < s.asked && now.Sub(s.lastDrop) >= s.raiseAfter && now.Sub(s.lastSpawn) >= s.raiseAfter:
+		kbps, why = min(s.asked, int(float64(s.running)*raiseBy)/100*100), "no late frames for a while"
+		s.lastRaise, s.beforeRaise = now, s.running
+	default:
+		return
+	}
+	if err := s.tune(kbps, key); err != nil {
+		// The capture program is ending, and the session with it.
+		log.Printf("%s: asking the capture program: %v", s.label, err)
+		s.tune = nil
+		return
+	}
+	if key {
+		s.lastKey = now
+	}
+	if kbps > 0 {
+		log.Printf("%s: capture asked for %d kbps, was %d (%s)", s.label, kbps, s.running, why)
+		s.running, s.lastSpawn = kbps, now
+		if s.running >= s.asked {
+			s.raiseAfter = raiseAfterMin
+		}
+	} else {
+		log.Printf("%s: capture asked for a keyframe (%s)", s.label, why)
 	}
 }
 
