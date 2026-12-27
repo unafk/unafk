@@ -5,9 +5,13 @@
 pub mod annexb;
 pub mod assistant;
 pub mod decode;
+pub mod drive;
 pub mod keys;
 pub mod mcp;
+pub mod metrics;
+pub mod probe;
 pub mod session;
+pub mod sessionlog;
 pub mod snapshot;
 pub mod tailnet;
 pub mod wire;

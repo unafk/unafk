@@ -2,14 +2,14 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
 pub const PORT: u16 = 47800;
 
 /// The first line of a video connection.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StreamRequest {
     pub height: u32,
     pub fps: u32,
@@ -99,9 +99,21 @@ pub fn dial(host: &str, timeout: Duration) -> Result<TcpStream, String> {
     Err(last)
 }
 
+/// A host's one-line answer and how long it took.
+#[derive(Clone, Debug)]
+pub struct Reply {
+    pub line: String,
+    /// Time to open the connection: about one network round trip.
+    pub connect_ms: f64,
+    /// Time until the answer was here.
+    pub total_ms: f64,
+}
+
 /// Sends one of the short requests a host answers with one JSON line.
-pub fn command(host: &str, line: &str, timeout: Duration) -> Result<String, String> {
+pub fn send(host: &str, line: &str, timeout: Duration) -> Result<Reply, String> {
+    let t0 = Instant::now();
     let mut s = dial(host, timeout)?;
+    let connect_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let _ = s.set_read_timeout(Some(timeout));
     s.write_all(format!("{line}\n").as_bytes()).map_err(|e| format!("Could not reach {host}: {e}"))?;
     let mut out = String::new();
@@ -109,21 +121,31 @@ pub fn command(host: &str, line: &str, timeout: Duration) -> Result<String, Stri
     if out.trim().is_empty() {
         return Err(format!("No answer from {host}."));
     }
-    Ok(out.trim_end().to_string())
+    Ok(Reply { line: out.trim_end().to_string(), connect_ms, total_ms: t0.elapsed().as_secs_f64() * 1000.0 })
+}
+
+/// The same, for a caller that only wants the line.
+pub fn command(host: &str, line: &str, timeout: Duration) -> Result<String, String> {
+    send(host, line, timeout).map(|r| r.line)
 }
 
 /// Sends a display request ("displays", "add", "remove", "main") and returns
 /// the display list that comes back.
 pub fn displays(host: &str, line: &str, timeout: Duration) -> Result<Vec<HostDisplay>, String> {
+    displays_timed(host, line, timeout).map(|(list, _)| list)
+}
+
+/// The same, with how long the host took.
+pub fn displays_timed(host: &str, line: &str, timeout: Duration) -> Result<(Vec<HostDisplay>, Reply), String> {
     #[derive(Deserialize)]
     struct List {
         displays: Vec<HostDisplay>,
     }
-    let reply = command(host, line, timeout)?;
-    if let Ok(l) = serde_json::from_str::<List>(&reply) {
-        return Ok(l.displays);
+    let reply = send(host, line, timeout)?;
+    if let Ok(l) = serde_json::from_str::<List>(&reply.line) {
+        return Ok((l.displays, reply));
     }
-    match serde_json::from_str::<StreamHeader>(&reply).ok().and_then(|h| h.error) {
+    match serde_json::from_str::<StreamHeader>(&reply.line).ok().and_then(|h| h.error) {
         Some(e) if e == "paused" => Err("The host is paused on that computer.".into()),
         Some(e) => Err(e),
         None => Err(format!("{host} sent something that is not an unafk answer.")),

@@ -280,3 +280,35 @@ fn receive(
     let _ = stream.shutdown(Shutdown::Both);
     on_event(Event::End(why.to_string()));
 }
+
+/// Where pointer and keyboard input goes. A session is one; tests use a
+/// stand-in that only writes down what it was given.
+pub trait Input {
+    fn move_to(&self, x: f64, y: f64);
+    fn button(&self, b: u8, down: bool, x: f64, y: f64);
+    fn scroll(&self, dx: f64, dy: f64);
+    fn key(&self, code: u32, down: bool, meta: u32);
+    fn text(&self, s: &str);
+}
+
+impl Input for Session {
+    fn move_to(&self, x: f64, y: f64) {
+        Session::move_to(self, x, y)
+    }
+
+    fn button(&self, b: u8, down: bool, x: f64, y: f64) {
+        Session::button(self, b, down, x, y)
+    }
+
+    fn scroll(&self, dx: f64, dy: f64) {
+        Session::scroll(self, dx, dy)
+    }
+
+    fn key(&self, code: u32, down: bool, meta: u32) {
+        Session::key(self, code, down, meta)
+    }
+
+    fn text(&self, s: &str) {
+        Session::text(self, s)
+    }
+}

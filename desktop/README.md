@@ -15,9 +15,31 @@ target/release/unafk mcp       # MCP server for a coding assistant
 
 - `core/` (`unafk-core`): no window code. Connection and protocol
   (`wire`, `session`, `annexb`), decoding (`decode`), key names (`keys`),
-  still pictures (`snapshot`), the device list (`tailnet`), and the assistant
-  side (`assistant`, `mcp`).
+  still pictures (`snapshot`), the device list (`tailnet`), measurements
+  (`metrics`, `probe`, `sessionlog`), script steps (`drive`), and the
+  assistant side (`assistant`, `mcp`).
 - `app/` (`unafk`): the window (`ui`, egui on wgpu) and the commands (`cli`).
+
+## Commands
+
+The same commands, steps and JSON lines as `unafk-mac`; see "Testbench" and
+"Controlling a computer from the command line" in `AGENTS.md`.
+
+```
+unafk hosts                               # this user's computers, and which run the host
+unafk displays <host>
+unafk bench <host> --seconds 10           # stream, print one JSON line per event
+unafk bench <host> --probe 20 --quiet     # also time input to picture; moves the host's pointer
+unafk do <host> 'shot /tmp/a.png'         # look, click, type; one JSON line per step
+unafk drive <host> < steps.txt
+unafk selftest                            # this build's own parsing, without a host
+```
+
+Besides the Mac's fields, `first_frame` and `summary` say which `decoder`
+was used. Every session also writes its lines to
+`~/.local/state/unafk/client-logs/` on Linux and
+`%LOCALAPPDATA%\unafk-client\logs\` on Windows; the file is named after the
+time in UTC and the host.
 
 ## Needs
 

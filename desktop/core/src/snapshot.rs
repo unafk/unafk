@@ -58,6 +58,22 @@ pub fn jpeg(frame: &Frame, max_width: u32) -> Result<Jpeg, String> {
     Ok(Jpeg { data, w, h })
 }
 
+/// The frame as a PNG at its own size, for `shot`.
+pub fn png(frame: &Frame) -> Result<Vec<u8>, String> {
+    // Without the alpha byte: the picture has nothing see-through in it.
+    let rgb: Vec<u8> = frame.rgba().as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut data = Vec::new();
+    let mut enc = png::Encoder::new(&mut data, frame.w, frame.h);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    // A script waits for every shot, so quick matters more than small.
+    enc.set_compression(png::Compression::Fast);
+    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(&rgb).map_err(|e| e.to_string())?;
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +96,17 @@ mod tests {
         let j = jpeg(&f, 32).unwrap();
         assert_eq!((j.w, j.h), (32, 18));
         assert_eq!(&j.data[..2], &[0xFF, 0xD8]);
+    }
+
+    #[test]
+    fn png_has_the_size() {
+        let (w, h) = (64u32, 36u32);
+        let mut nv12 = vec![126u8; (w * h) as usize];
+        nv12.extend(vec![128u8; (w * h / 2) as usize]);
+        let p = png(&Frame { w, h, nv12 }).unwrap();
+        assert_eq!(&p[..8], b"\x89PNG\r\n\x1a\n");
+        // The first chunk is the header: width and height, 8 bits, RGB.
+        assert_eq!(&p[12..16], b"IHDR");
+        assert_eq!(&p[16..26], &[0, 0, 0, 64, 0, 0, 0, 36, 8, 2]);
     }
 }
