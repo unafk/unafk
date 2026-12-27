@@ -19,6 +19,7 @@ on Linux with Hyprland. Working proof of concept. For contributors, see
 | `shared/` | Android library both apps use: Tailscale sign-in and device list (`DevicesActivity`), the stream (`ScreenStream`), sound (`HostAudio`), self-update (`Updater`), the SSH terminal (`TerminalActivity`, `SshTerminalView`, `SshSession`, `SshKeys`). |
 | `terminal/` | Android library: Termux's `terminal-emulator` and `terminal-view` (Apache-2.0, vendored; see `terminal/UPSTREAM.md`) without the local process, and `TerminalPane`, fed from a remote connection. `:shared` depends on it. |
 | `apple/` | Swift package. `UnafkKit`: connection, H.264 decoding, sound and measurements, with no AppKit in it so an iPhone app can use it. `unafk-mac`: the Mac client, which is also the testbench for the hosts (see below). Needs the Tailscale app on the Mac; it does not embed Tailscale. Its terminal windows (`Terminal.swift`) run the Mac's own `/usr/bin/ssh` in a SwiftTerm view, the package's one dependency. |
+| `desktop/` | The Linux and Windows client. Rust workspace: `core/` (`unafk-core`: connection, decoding, input, the assistant link, history and the MCP server, no window code) and `app/` (the `unafk` binary: the window, built with egui, and the commands `hosts`, `displays`, `bench`, `do`, `drive`, `mcp`, `selftest`). Being built; see `desktop/README.md`. |
 | `tsbridge/` | Go library that runs a Tailscale node inside the apps (`tsnet`), built with gomobile into `app/libs/tsbridge.aar`. |
 | `scripts/` | `build-host.sh` (Mac host, universal), `build-mac-client.sh`, `sign-mac-client.sh` (Developer ID and notarisation, for handing the client to another Mac), `package-host-mac.sh` (installer .dmg and update .zip, notarised when a Developer ID and notary login are there), `build-host-linux.sh` (release tarballs, cross-built), `install-linux.sh` (what `unafk.app/install` serves), `install-host-linux.sh` (build and run from source), `build-bridge.sh`, `publish-app.sh`, `make-signing-identity.sh`, `release.sh` (everything a release offers, into `build/release/`). |
 | `host/installer/` | The Mac app icon and the installer window: `render.py` draws them, the results are committed. |
@@ -130,23 +131,100 @@ first step that fails and exits 1.
 
 ### Assistants in the app (MCP)
 
-A coding assistant on the same Mac can work on the computer the user has on
-screen in the app. `unafk-mac mcp` is an MCP server on standard input and
-output with the tools `status`, `screenshot`, `connect`, `disconnect`,
-`click`, `move`, `drag`, `scroll`, `type` and `key`. It holds no session: each
-call goes to the running app (`Assistant.swift`), which acts on its own
-session, so the user sees what happens and there is still one viewer.
+A coding assistant on the same computer can work on the computer the user has
+on screen in the app. `unafk-mac mcp` (Mac) and `unafk mcp` (Linux and
+Windows, `desktop/`) are MCP servers on standard input and output with the
+tools `status`, `screenshot`, `connect`, `disconnect`, `click`, `move`,
+`drag`, `scroll`, `type` and `key`. The server holds no session: each call
+goes to the running app, which acts on its own session, so the user sees what
+happens and there is still one viewer. The Swift and the Rust client follow
+the same contract, below; change it in both or in neither.
 
 - Access is the user's choice in the app, under **Assistants**: Off, See the
   screen, or See and control. It is off every time the app starts.
 - While access is on, the app listens on loopback and writes the port and a
-  secret to `~/Library/Application Support/unafk-client/assistant.json`,
-  readable by that user only. `unafk-mac mcp` reads it on every call. Turning
-  access off closes the port and removes the file.
+  secret to a file only that user can read. The MCP server reads it on every
+  call. Turning access off closes the port and removes the file. The file is
+  `~/Library/Application Support/unafk-client/assistant.json` on a Mac,
+  `$XDG_RUNTIME_DIR/unafk/assistant.json` on Linux (`~/.local/state/unafk/`
+  without a runtime folder) and `%LOCALAPPDATA%\unafk-client\assistant.json`
+  on Windows.
 - Screenshots are JPEGs at most 1280 wide; positions in the other tools are
   pixels in that picture.
 - The same menu adds the server to Claude Code or Codex with that tool's own
   `mcp add` command, or copies the setup as JSON.
+
+#### Tools
+
+Every tool takes `goal`, and it is in every schema's `required` list:
+
+```
+"goal": {"type": "string", "description": "What you are trying to do with this call, in a short sentence. The user sees it."}
+```
+
+| Tool | Other arguments (required in bold) | Needs |
+| --- | --- | --- |
+| `status` | | see |
+| `screenshot` | | see |
+| `connect` | **`computer`** (name, as `status` lists it), `screen` (id; main when left out) | control |
+| `disconnect` | | control |
+| `click` | **`x`**, **`y`**, `button` (`left`, `right`, `middle`), `double` (boolean) | control |
+| `move` | **`x`**, **`y`** | control |
+| `drag` | **`x1`**, **`y1`**, **`x2`**, **`y2`** | control |
+| `scroll` | `x`, `y`, `dx`, `dy` (positive `dy` scrolls up; about 100 is a few lines) | control |
+| `type` | **`text`** | control |
+| `key` | **`keys`** (`enter`, `ctrl+c`, `cmd+space`, `ctrl+alt+t`) | control |
+
+The app checks `goal`, not the MCP server: a call whose goal is missing or
+blank fails with `Say what this call is for in goal.` and does nothing. The
+app keeps the first 300 characters.
+
+#### Between the MCP server and the app
+
+One connection per call, one JSON line each way:
+
+```
+→ {"token":"…","tool":"click","args":{"x":640,"y":400,"goal":"…"},"client":"claude-code"}
+← {"ok":true,"text":"Clicked. Take a screenshot to see the result.","image":"<base64>","mime":"image/jpeg"}
+```
+
+`client` is `clientInfo.name` from the assistant's MCP `initialize`; it may be
+missing and then counts as empty. `image` and `mime` come with a screenshot
+only. The app answers one call at a time.
+
+#### History
+
+The app keeps a record of every call that reaches it, also one it refuses
+(no goal, or a control tool while access is See the screen). Calls that never
+reach the app, because access is off or the app is not open, leave nothing.
+
+```
+{"n":12,"t":"2026-12-27T13:07:05.123Z","tool":"click","args":{"x":640,"y":400},
+ "goal":"Open the File menu","ok":true,"text":"Clicked. Take a screenshot to see the result.",
+ "ms":184,"computer":"studio","client":"claude-code"}
+```
+
+- `n` counts from 1 since the app started. `t` is UTC with milliseconds.
+- `args` are the arguments as given, without `goal`. `text` is the line the
+  assistant got back; for a screenshot that is its size, never the picture.
+- `ms` is how long the call took. `computer` is the name on screen when the
+  call ended, empty with none. `client` is empty when not given.
+- The records live in memory only: the newest 500, until the app quits or the
+  user clears them. Switching access off and on keeps them. They are never
+  written to a file or a log, because `args` holds what `type` was given.
+  Whether the pane shows typed text or only its length is one constant in
+  each client (`showTypedText`); it shows the text.
+
+#### The history pane
+
+**Assistant history**, opened from the Assistants menu, and by itself at the
+first call after the app starts (not again after Clear). It is there with no
+computer open. Newest at the bottom; it follows new rows unless the user has
+scrolled up. A row is the time, the tool with its arguments in short
+(`click 640,400`, `type "hello"`, `key ctrl+c`, `connect studio`), and the
+goal; a failed row is marked and shows `text`. **Clear** empties it. On the
+Mac it is a window of its own; in the Linux and Windows client it is a pane
+beside the picture or the list.
 
 ## SSH terminal (apps)
 
