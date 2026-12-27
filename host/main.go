@@ -321,6 +321,10 @@ func serve(conn net.Conn, who string) {
 		if err != nil {
 			return nil, nil, err
 		}
+		// Room for a whole frame, from the first one on (see sender.pump).
+		if f, ok := out.(*os.File); ok {
+			growPipe(f)
+		}
 		return cmd, out, cmd.Start()
 	}
 	var (
@@ -387,9 +391,6 @@ func serve(conn net.Conn, who string) {
 	}
 	log.Printf("session start: %s, display %d, %dx%d@%d %dkbps (screen=%v control=%v)",
 		who, disp.ID, outW, outH, h.FPS, h.Kbps, screen, canControl())
-	if _, err := conn.Write(first[:n0]); err != nil {
-		return
-	}
 
 	inj := &injector{display: disp.ID}
 	defer inj.releaseAll()
@@ -425,7 +426,20 @@ func serve(conn net.Conn, who string) {
 		<-ctx.Done()
 		conn.Close()
 	}()
-	n, _ := io.Copy(conn, video)
+	// A capture program that can be started again is, when frames are late:
+	// that is how it is asked for a keyframe and another bitrate. The test
+	// pattern is sent as it comes: it only has to show that the link works.
+	var again spawnFunc
+	if captureRestarts {
+		again = func(kbps int) (*exec.Cmd, io.ReadCloser, error) {
+			bin, args, err := videoCommand(outW, outH, h.FPS, kbps, disp, withCursor)
+			if err != nil {
+				return nil, nil, err
+			}
+			return run(bin, args...)
+		}
+	}
+	n := sendVideo(conn, fmt.Sprintf("display %d", disp.ID), cmd, video, first[:n0], h.Kbps, h.FPS, screen, again)
 	log.Printf("session end: %s, %.1f MB sent, %d input events received", who, float64(n)/1e6, events.Load())
 }
 

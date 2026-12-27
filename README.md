@@ -238,7 +238,10 @@ line a client sends says what the connection is for.
 
 1. host → client: one JSON line,
    `{"display":3,"w":2560,"h":1440,"fps":60,"screen":true,"control":true}`
-2. host → client: raw H.264 (Annex B) until the connection closes
+2. host → client: raw H.264 (Annex B) until the connection closes. Every
+   frame ends with an access unit delimiter. When the connection is slower
+   than the video, the host leaves frames out and goes on from a keyframe,
+   and a Linux host lowers the bitrate.
 3. client → host, throughout: JSON lines — `m` move, `b` button, `s` scroll,
    `k` key (Android key code), `u` text. Positions are 0–1 within the display.
 
@@ -303,9 +306,12 @@ Older hosts ignore fields they do not know, and clients check what came back.
 - On the Mac, virtual screens use `CGVirtualDisplay`, a macOS class Apple does not
   document. It may stop working in a future macOS release. Virtual screens
   disappear when the host quits.
-- Video travels over TCP at a fixed bitrate. On a relayed Tailscale connection
-  the app asks for 720p at 3 Mbit/s and plays no sound, but nothing adapts
-  during a session.
+- Video travels over TCP. On a relayed Tailscale connection the app asks for
+  720p at 3 Mbit/s and plays no sound. When the connection cannot keep up, the
+  host drops frames instead of showing them late: the picture stands still for
+  a moment and then jumps forward. A Linux host also lowers the bitrate, and
+  raises it again slowly; a Mac host keeps its bitrate, and its picture can
+  stand still for up to ten seconds.
 - Sound is uncompressed and keeps playing on the Mac's own speakers too.
 - If the headset sleeps during the Tailscale sign-in, the app stays on the QR
   code; restart the app after approving.
