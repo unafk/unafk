@@ -14,6 +14,8 @@ pub const KEEP: usize = 500;
 pub const GOAL_MAX: usize = 300;
 /// Whether the pane shows the text `type` was given, or only its length.
 pub const SHOW_TYPED_TEXT: bool = true;
+/// The most of a typed text a row shows, in characters.
+pub const TYPED_ROW_MAX: usize = 60;
 
 /// One call that reached the app. The fields are the contract in AGENTS.md.
 #[derive(Clone, Debug, Serialize)]
@@ -60,11 +62,23 @@ impl Record {
                 s
             }
             "move" => format!("move{}", at("x", "y")),
-            "drag" => format!("drag{} →{}", at("x1", "y1"), at("x2", "y2")),
-            "scroll" => format!("scroll{} by {},{}", at("x", "y"), num("dx").unwrap_or("0".into()), num("dy").unwrap_or("0".into())),
+            "drag" => format!("drag{} to{}", at("x1", "y1"), at("x2", "y2")),
+            "scroll" => {
+                let by = format!("scroll {},{}", num("dx").unwrap_or("0".into()), num("dy").unwrap_or("0".into()));
+                match at("x", "y") {
+                    p if p.is_empty() => by,
+                    p => format!("{by} at{p}"),
+                }
+            }
             "type" => {
                 let t = text("text");
-                if SHOW_TYPED_TEXT { format!("type {t:?}") } else { format!("type {} characters", t.chars().count()) }
+                if !SHOW_TYPED_TEXT {
+                    format!("type {} characters", t.chars().count())
+                } else if t.chars().count() > TYPED_ROW_MAX {
+                    format!("type \"{}…\"", t.chars().take(TYPED_ROW_MAX).collect::<String>())
+                } else {
+                    format!("type \"{t}\"")
+                }
             }
             "key" => format!("key {}", text("keys")),
             "connect" => format!("connect {}", text("computer")),
@@ -188,6 +202,10 @@ mod tests {
         assert_eq!(record("click", json!({"x": 640, "y": 400.4})).short(), "click 640,400");
         assert_eq!(record("click", json!({"x": 1, "y": 2, "button": "right", "double": true})).short(), "click 1,2 right double");
         assert_eq!(record("type", json!({"text": "hello"})).short(), "type \"hello\"");
+        assert_eq!(record("type", json!({"text": "x".repeat(61)})).short(), format!("type \"{}…\"", "x".repeat(60)));
+        assert_eq!(record("drag", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4})).short(), "drag 1,2 to 3,4");
+        assert_eq!(record("scroll", json!({"dy": -100})).short(), "scroll 0,-100");
+        assert_eq!(record("scroll", json!({"x": 5, "y": 6, "dx": 0, "dy": 100})).short(), "scroll 0,100 at 5,6");
         assert_eq!(record("key", json!({"keys": "ctrl+c"})).short(), "key ctrl+c");
         assert_eq!(record("connect", json!({"computer": "studio"})).short(), "connect studio");
         assert_eq!(record("screenshot", json!({})).short(), "screenshot");

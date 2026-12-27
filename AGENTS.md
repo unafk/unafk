@@ -221,7 +221,9 @@ reach the app, because access is off or the app is not open, leave nothing.
 first call after the app starts (not again after Clear). It is there with no
 computer open. Newest at the bottom; it follows new rows unless the user has
 scrolled up. A row is the time, the tool with its arguments in short
-(`click 640,400`, `type "hello"`, `key ctrl+c`, `connect studio`), and the
+(`click 640,400 right double`, `move 640,400`, `drag 1,2 to 3,4`,
+`scroll 0,-100 at 640,400`, `type "hello"` with the text cut at 60 characters,
+`key ctrl+c`, `connect studio`; the others are just the tool's name), and the
 goal; a failed row is marked and shows `text`. **Clear** empties it. On the
 Mac it is a window of its own; in the Linux and Windows client it is a pane
 beside the picture or the list.
