@@ -120,6 +120,16 @@ func askForPermissions() {
 	}
 }
 
+const (
+	// keyframeSeconds is how often the recorders send a keyframe by
+	// themselves. The stream is TCP, so nothing is lost on the way and a
+	// viewer only needs the first one; each later one is a burst of 100 KB or
+	// more on a still screen.
+	keyframeSeconds = 10
+	// stillQP is the lowest quantiser (best quality) the encoder may use.
+	stillQP = "20"
+)
+
 // videoCommand captures one Hyprland output with gpu-screen-recorder, which
 // encodes on the GPU (VA-API or NVENC) and writes raw H.264 to stdout.
 // gpu-screen-recorder captures through KMS, which has only the outputs with a
@@ -127,6 +137,14 @@ func askForPermissions() {
 // Wayland screencopy capture (only the portal, which asks the person at the
 // computer to pick a screen). Virtual outputs therefore go through
 // wf-recorder, if installed.
+//
+// kbps is a ceiling, not a rate to fill. "-bm cbr" is how gpu-screen-recorder
+// takes a bitrate at all (its vbr and qp modes take a quality name and have
+// no ceiling), and on VA-API it then pads every frame with filler up to that
+// rate: a still desktop cost the whole 20 Mbit/s. rc_mode=VBR keeps the
+// ceiling and drops the padding, and qmin stops the encoder from spending the
+// spare bits on polishing a picture that is already sharp. Both are options of
+// ffmpeg's VA-API encoders; the same two go to wf-recorder.
 func videoCommand(w, h, fps, kbps int, d display, cursor bool) (string, []string, error) {
 	if d.Virtual {
 		bin, err := exec.LookPath("wf-recorder")
@@ -140,8 +158,10 @@ func videoCommand(w, h, fps, kbps int, d display, cursor bool) (string, []string
 			"-o", d.name, "-y", "-D", "-r", fmt.Sprint(fps),
 			"-c", "h264_vaapi", "-d", "/dev/dri/renderD128",
 			"-F", fmt.Sprintf("scale_vaapi=w=%d:h=%d:format=nv12", w, h),
-			"-p", fmt.Sprintf("b=%dk", kbps), "-p", "rc_mode=CBR", "-p", "bf=0",
-			"-p", fmt.Sprintf("g=%d", fps*2), "-m", "h264", "-f", "pipe:1",
+			// kbps is the ceiling, as for gpu-screen-recorder below.
+			"-p", fmt.Sprintf("b=%dk", kbps), "-p", fmt.Sprintf("maxrate=%dk", kbps),
+			"-p", "rc_mode=VBR", "-p", "qmin=" + stillQP, "-p", "bf=0",
+			"-p", fmt.Sprintf("g=%d", fps*keyframeSeconds), "-m", "h264", "-f", "pipe:1",
 		}, nil // wf-recorder always leaves the pointer out
 	}
 	bin, err := exec.LookPath("gpu-screen-recorder")
@@ -154,7 +174,9 @@ func videoCommand(w, h, fps, kbps int, d display, cursor bool) (string, []string
 	return bin, []string{
 		"-w", d.name, "-s", fmt.Sprintf("%dx%d", w, h), "-f", fmt.Sprint(fps),
 		"-c", "h264", "-k", "h264", "-bm", "cbr", "-q", fmt.Sprint(kbps),
-		"-keyint", "2", "-cursor", map[bool]string{true: "yes", false: "no"}[cursor], "-v", "no",
+		"-keyint", fmt.Sprint(keyframeSeconds),
+		"-cursor", map[bool]string{true: "yes", false: "no"}[cursor], "-v", "no",
+		"-ffmpeg-video-opts", "rc_mode=VBR;qmin=" + stillQP,
 		"-ffmpeg-opts", "flush_packets=1", "-o", "/dev/stdout",
 	}, nil
 }
