@@ -4,7 +4,10 @@ The client for Linux and Windows, in Rust. It looks and behaves like the Mac
 client in `apple/`: a list of your computers, a window with the picture, and
 **Assistants**, which lets a coding assistant on this computer see and use
 the computer you have on screen. The same binary is the bench and the script
-runner. Being built: see the top of each file for what is there.
+runner.
+
+First cut. Not there yet: sound, SSH terminals, virtual and fitted screens,
+the measurements panel, self-update, an installer.
 
 ```
 cargo build --release          # → target/release/unafk
@@ -54,3 +57,30 @@ time in UTC and the host.
 
 `cargo build`, `cargo clippy --all-targets -- -D warnings` and `cargo test`
 in this folder. Then try it against a host and say which.
+
+## Building on Windows
+
+Tried on Windows 11 with the MSVC toolchain:
+
+- LLVM (`winget install LLVM.LLVM`), and `LIBCLANG_PATH` set to its `bin`
+  folder, for the ffmpeg bindings.
+- A *shared* ffmpeg build, 8 or newer, with headers and import libraries
+  (`winget install Gyan.FFmpeg.Shared`). Set `FFMPEG_DIR` to its folder and
+  put its `bin` on `PATH`: the program needs the DLLs there when it runs.
+
+Decoding with D3D11VA costs about 10 ms a picture at 1440p, nearly all of it
+the copy from the GPU to memory. Showing the GPU's texture without that copy
+is the fix, and is not done.
+
+## The window
+
+- Size and picture preset are kept in `~/.config/unafk/client.json`
+  (`%APPDATA%\unafk-client\client.json` on Windows).
+- Keys go to the computer on screen by position while the picture has the
+  keyboard. Shortcuts the desktop itself takes (on Hyprland, its own Super
+  bindings) never reach the window.
+- For trying things:
+  - `UNAFK_HOSTS=name=address,…` adds computers to the list.
+  - `UNAFK_OPEN=address` or `address/3` opens a computer, or its screen 3, at start.
+  - `UNAFK_VIEW_ONLY=1` sends no input at all, and caps assistants at See the screen.
+  - `UNAFK_FAKE_HISTORY=1` puts a few made-up rows in Assistant history.

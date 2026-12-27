@@ -19,7 +19,7 @@ on Linux with Hyprland. Working proof of concept. For contributors, see
 | `shared/` | Android library both apps use: Tailscale sign-in and device list (`DevicesActivity`), the stream (`ScreenStream`), sound (`HostAudio`), self-update (`Updater`), the SSH terminal (`TerminalActivity`, `SshTerminalView`, `SshSession`, `SshKeys`). |
 | `terminal/` | Android library: Termux's `terminal-emulator` and `terminal-view` (Apache-2.0, vendored; see `terminal/UPSTREAM.md`) without the local process, and `TerminalPane`, fed from a remote connection. `:shared` depends on it. |
 | `apple/` | Swift package. `UnafkKit`: connection, H.264 decoding, sound and measurements, with no AppKit in it so an iPhone app can use it. `unafk-mac`: the Mac client, which is also the testbench for the hosts (see below). Needs the Tailscale app on the Mac; it does not embed Tailscale. Its terminal windows (`Terminal.swift`) run the Mac's own `/usr/bin/ssh` in a SwiftTerm view, the package's one dependency. |
-| `desktop/` | The Linux and Windows client. Rust workspace: `core/` (`unafk-core`: connection, decoding, input, the assistant link, history and the MCP server, no window code) and `app/` (the `unafk` binary: the window, built with egui, and the commands `hosts`, `displays`, `bench`, `do`, `drive`, `mcp`, `selftest`). Being built; see `desktop/README.md`. |
+| `desktop/` | The Linux and Windows client. Rust workspace: `core/` (`unafk-core`: connection, decoding, input, the assistant link, history and the MCP server, no window code) and `app/` (the `unafk` binary: the window, built with egui, and the commands `hosts`, `displays`, `bench`, `do`, `drive`, `mcp`, `selftest`). First cut: no sound, terminals, or virtual and fitted screens yet. See `desktop/README.md`. |
 | `tsbridge/` | Go library that runs a Tailscale node inside the apps (`tsnet`), built with gomobile into `app/libs/tsbridge.aar`. |
 | `scripts/` | `build-host.sh` (Mac host, universal), `build-mac-client.sh`, `sign-mac-client.sh` (Developer ID and notarisation, for handing the client to another Mac), `package-host-mac.sh` (installer .dmg and update .zip, notarised when a Developer ID and notary login are there), `build-host-linux.sh` (release tarballs, cross-built), `install-linux.sh` (what `unafk.app/install` serves), `install-host-linux.sh` (build and run from source), `build-bridge.sh`, `publish-app.sh`, `make-signing-identity.sh`, `release.sh` (everything a release offers, into `build/release/`). |
 | `host/installer/` | The Mac app icon and the installer window: `render.py` draws them, the results are committed. |
@@ -34,6 +34,7 @@ scripts/build-bridge.sh                      # once, and after changing tsbridge
 scripts/build-host.sh                        # macOS only → build/unafk-host.app
 scripts/build-mac-client.sh                  # macOS only → build/unafk.app (Swift command line tools are enough)
 scripts/install-host-linux.sh                # Linux only → ~/.local/bin/unafk-host + user service
+(cd desktop && cargo build --release)        # Linux and Windows → desktop/target/release/unafk (see desktop/README.md)
 scripts/publish-app.sh                       # offers both APKs through the host on this computer
 ```
 
@@ -54,6 +55,7 @@ There are no automated tests. Before calling a change done:
 
 - Host: `go vet ./...` and `go build` in `host/` on the platform you changed.
 - Apps: `./gradlew :app:assembleDebug :android:assembleDebug`.
+- Linux and Windows client: `cargo build`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `desktop/`. Windows-only code can only be checked on Windows.
 - Anything that changes behaviour: try it by hand, and say what you tried and on which device and host. If it was only compiled, say so.
 
 ## Testbench
@@ -90,6 +92,13 @@ complete when the next start code arrives. A host should therefore end every
 frame with an access unit delimiter (`00 00 00 01 09 F0`), as `unafk-capture`
 does; without it each frame is shown one frame late, and on a still screen
 much later. A `wait_ms` near zero means the host does this.
+
+The Linux and Windows client, `desktop/target/release/unafk`, has the same
+commands with the same arguments and prints the same lines, plus `"decoder"`
+(`vaapi`, `d3d11va` or `software`) in `first_frame` and `summary`, so the
+benches can be read side by side. Its `decode_ms` includes copying the
+picture from the GPU to memory. Its logs go to `~/.local/state/unafk/client-logs/`
+on Linux and `%LOCALAPPDATA%\unafk-client\logs\` on Windows.
 
 `$B selftest` checks the client's own parsing without a host. There is no
 XCTest in the command line tools, so that is where such checks go.

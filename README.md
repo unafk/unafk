@@ -114,6 +114,16 @@ The list also shows computers that have no host but answer SSH, marked
 the Mac client opens a terminal. It runs the Mac's own `ssh`, so your keys and
 Tailscale SSH work as usual.
 
+**Linux and Windows client.** A client for Linux and Windows is being built
+in [`desktop/`](desktop/README.md). It has the list of your computers, the
+picture with mouse and keyboard, and **Assistants** like the Mac client, and
+no sound or terminals yet. There is no download for it: build it from source.
+
+With assistant access on, every call an assistant makes says what it is for,
+and the app lists the calls under **Assistant history**: when, what, why, and
+whether it worked. The list is kept in memory only and is gone when the app
+closes.
+
 **Apps.** The phone and Meta Quest headset APKs are on the same release page.
 
 ### Updates
@@ -142,6 +152,7 @@ updates itself.
 | `app/` | The Meta Quest headset app. Kotlin: 2D windows that Horizon OS places, and an immersive workspace built on Meta Spatial SDK. |
 | `shared/` | Code both apps use: Tailscale sign-in, the device list, the stream, sound, self-update and the SSH terminal window. |
 | `terminal/` | The terminal view: Termux's terminal emulator and view (Apache-2.0, vendored), fed from an SSH connection. |
+| `desktop/` | The Linux and Windows client, in Rust. The same commands as the Mac client's bench. |
 | `apple/` | The Mac client, in Swift. Also the testbench for the hosts: its binary streams without a window and logs timings. |
 | `tsbridge/` | Go library that runs a Tailscale node inside the apps (`tsnet`). Built into `app/libs/tsbridge.aar` with gomobile. |
 | `scripts/` | Build scripts. |
