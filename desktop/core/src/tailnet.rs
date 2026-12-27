@@ -125,6 +125,7 @@ fn from_status(st: &Value) -> Result<Vec<Computer>, String> {
 }
 
 /// The body of an HTTP answer with status 200, whole or sent in chunks.
+#[cfg(any(unix, test))]
 fn http_body(raw: &[u8]) -> Option<Vec<u8>> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&raw[..split]).to_lowercase();
