@@ -11,7 +11,6 @@ import dev.unafk.DevicesActivity
 class MainActivity : DevicesActivity() {
     override val fallbackName: String get() = "android"
     override val deviceWord: String get() = "phone"
-    override val canOpenSignIn: Boolean get() = true
     override val updateName: String get() = "android"
     override val looksForUpdates: Boolean get() = true
 
